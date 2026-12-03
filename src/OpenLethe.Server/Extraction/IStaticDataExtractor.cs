@@ -1,5 +1,12 @@
 namespace OpenLethe.Server.Extraction;
 
+/// What one extraction run actually did. <see cref="BundlePath"/> is the addressables bundle
+/// the tables came from, which lets the caller judge whether that source is current.
+public readonly record struct StaticDataExtractInfo(int FilesWritten, string? BundlePath, string? BundleSha256)
+{
+    public static readonly StaticDataExtractInfo None = new(0, null, null);
+}
+
 /// Pulls the game's static-data tables out of the local Unity cache onto this machine.
 ///
 /// The real implementation lives in the sibling project LimbusPrivate.UnityData and is wired
@@ -11,9 +18,9 @@ public interface IStaticDataExtractor
     /// False for the null fallback: no extractor was compiled into this build.
     bool IsAvailable { get; }
 
-    /// Extracts into outputDir and returns how many files were written (0 = nothing usable
-    /// found). Must not throw for a missing game/cache: log and return 0.
-    int Extract(string gameDir, string outputDir, Action<string> log);
+    /// Extracts into outputDir. Must not throw for a missing game/cache: log and return
+    /// <see cref="StaticDataExtractInfo.None"/>.
+    StaticDataExtractInfo Extract(string gameDir, string outputDir, Action<string> log);
 }
 
 /// Build without LimbusPrivate.UnityData: nothing to extract with.
@@ -21,10 +28,10 @@ public sealed class NullStaticDataExtractor : IStaticDataExtractor
 {
     public bool IsAvailable => false;
 
-    public int Extract(string gameDir, string outputDir, Action<string> log)
+    public StaticDataExtractInfo Extract(string gameDir, string outputDir, Action<string> log)
     {
         log("[staticdata] this build has no static-data extractor (built with UseUnityData=false)");
-        return 0;
+        return StaticDataExtractInfo.None;
     }
 }
 
@@ -35,13 +42,14 @@ public sealed class UnityDataStaticDataExtractor : IStaticDataExtractor
 {
     public bool IsAvailable => true;
 
-    public int Extract(string gameDir, string outputDir, Action<string> log)
+    public StaticDataExtractInfo Extract(string gameDir, string outputDir, Action<string> log)
     {
         var result = LimbusPrivate.UnityData.StaticDataExtractor.ExtractFromCache(gameDir, outputDir, log);
-        if (result is null) return 0;
+        if (result is null) return StaticDataExtractInfo.None;
+
         log($"[staticdata] extracted {result.FilesWritten} file(s) from bundle {result.BundlePath} " +
             $"(sha256 {result.BundleSha256}) into {result.OutputDir}");
-        return result.FilesWritten;
+        return new StaticDataExtractInfo(result.FilesWritten, result.BundlePath, result.BundleSha256);
     }
 }
 #endif

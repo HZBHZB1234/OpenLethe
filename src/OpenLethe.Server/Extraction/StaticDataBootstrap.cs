@@ -2,198 +2,213 @@ using OpenLethe.Resources;
 
 namespace OpenLethe.Server.Extraction;
 
-/// Startup path for the game's static data: point the reader at the local directory and, when
-/// it is missing or empty, try to extract the tables from the player's Unity cache.
+/// Startup path for the game's static data. Everything comes from the local machine:
 ///
-/// Nothing here is fatal. A server with no static data can still answer /health (the framework
-/// polls it) and serve mod files; the game handlers will behave as if the season had no tables,
-/// and the log says exactly what to do about it.
+///   A) the addressables bundle in the Unity cache  → the newest set of tables
+///   B) the game installation's Resources_moved tree → the localize files (never in A) plus
+///      the handful of tables A does not carry
+///
+/// Nothing is fatal: a server without tables still answers /health and serves mod files, and
+/// the log says exactly what is missing.
+///
+/// Staleness rules (a game patch must never leave stale data behind):
+///   * localize / disk-only tables are re-copied when size or mtime differ — not once
+///   * the bundle is re-extracted when GameAssembly.dll OR catalog.bin changed, or when the
+///     bundle file itself changed, or when LIMBUS_REFRESH_STATIC=1
+///   * when the cache only holds an OLD bundle (the catalog names one that was not downloaded
+///     yet) the run is not marked done, so the next launch retries
 public static class StaticDataBootstrap
 {
-    public static void EnsureAvailable(
-        LocalPaths paths, IStaticDataExtractor extractor, ILogger logger)
+    private const string MarkerName = ".static-data.json";
+
+    public static void EnsureAvailable(LocalPaths paths, IStaticDataExtractor extractor, ILogger logger)
     {
         StaticData.Initialize(paths.StaticDataDir);
         logger.LogInformation("Static data: {Dir} ({Files} table file(s), {Localize} localize file(s))",
             paths.StaticDataDir, StaticData.DataFileCount, StaticData.LocalizeFileCount);
 
-        // The game ships exactly the trees the upstream repo keeps as fixtures:
-        //   LimbusCompany_Data/Assets/Resources_moved/Localize/en/*.json
-        //   LimbusCompany_Data/Assets/Resources_moved/StaticData/static-data/<table>/<file>.json
-        // so none of it has to be shipped with the server. Localize is not in the addressables
-        // static bundle, so the installation is its only local source.
-        var localize = OverlayLocalizeFromGame(paths, logger);
+        var force = Environment.GetEnvironmentVariable("LIMBUS_REFRESH_STATIC") == "1";
 
-        if (StaticData.LocalizeFileCount == 0 && localize == 0)
+        // 1. localize: content changes on every patch, so never treat an existing file as final
+        var localizeCopied = SyncTree(LocalizeSource(paths), Path.Combine(paths.StaticDataDir, "Localize", "en"),
+            overwriteOnChange: true);
+        if (localizeCopied > 0)
+        {
+            StaticData.Initialize(paths.StaticDataDir);
+            logger.LogInformation("Localize tables refreshed from the game installation: {Files} file(s)",
+                localizeCopied);
+        }
+
+        if (StaticData.LocalizeFileCount == 0)
         {
             logger.LogWarning(
-                "No localize tables under {Dir}/Localize/en; /misc/locale, identity names and " +
-                "skill text will be empty until the game files are found (looked under " +
-                "LimbusCompany_Data/Assets/Resources_moved/Localize/en).",
+                "No localize tables under {Dir}/Localize/en; /misc/locale, identity names and skill " +
+                "text will be empty. Looked for the game's copy under " +
+                "LimbusCompany_Data/Assets/Resources_moved/Localize/en.",
                 paths.StaticDataDir);
         }
 
-        var markerPath = Path.Combine(paths.StaticDataDir, ".extracted-from-cache");
-        var stamp = GameStamp(paths);
-        var needsExtract = stamp is not null && ReadMarker(markerPath) != stamp;
+        // 2. tables from the addressables bundle, when the game data or the cache changed
+        var markerPath = Path.Combine(paths.StaticDataDir, MarkerName);
+        var marker = ReadMarker(markerPath);
+        var gameStamp = GameStamp(paths);
+        var cacheProbe = CacheProbe();
+        var needsExtract = force
+                           || marker is null
+                           || marker.GameStamp != gameStamp
+                           || (cacheProbe is not null && marker.CacheProbe != cacheProbe);
+        var info = StaticDataExtractInfo.None;
 
-        if (!needsExtract && StaticData.DataFileCount > 0)
+        if (needsExtract && extractor.IsAvailable && CanExtract(paths))
         {
-            OverlayMissingTablesFromGame(paths, logger);
-            Report(logger, paths);
-            return;
-        }
+            logger.LogInformation("Extracting static data from the local Unity cache into {Dir} (~10s).",
+                paths.StaticDataDir);
 
-        if (!extractor.IsAvailable)
-        {
-            Explain(logger, paths, "this build has no static-data extractor compiled in");
-            OverlayMissingTablesFromGame(paths, logger);
-            Report(logger, paths);
-            return;
-        }
-
-        if (string.IsNullOrWhiteSpace(paths.GameDir))
-        {
-            Explain(logger, paths, "the game directory is unknown (set LIMBUS_GAME_DIR or GameDir)");
-            return;
-        }
-
-        if (!Directory.Exists(paths.GameDir))
-        {
-            Explain(logger, paths, $"the game directory '{paths.GameDir}' does not exist");
-            return;
-        }
-
-        logger.LogWarning(
-            "Extracting static data from the local Unity cache into {Dir} (this can take ~10s).",
-            paths.StaticDataDir);
-
-        int written;
-        try
-        {
             Directory.CreateDirectory(paths.StaticDataDir);
-            written = extractor.Extract(paths.GameDir, paths.StaticDataDir, m => logger.LogInformation("{Message}", m));
+            try
+            {
+                info = extractor.Extract(paths.GameDir!, paths.StaticDataDir,
+                    m => logger.LogInformation("{Message}", m));
+            }
+            catch (Exception e)
+            {
+                logger.LogWarning("Static data extraction failed: {Message}", e.Message);
+                info = StaticDataExtractInfo.None;
+            }
+
+            if (info.FilesWritten > 0)
+            {
+                StaticData.Initialize(paths.StaticDataDir);
+                if (IsBundleBehindCatalog(paths, info.BundlePath))
+                {
+                    // the catalog names a bundle this machine has not downloaded yet. Keep what we
+                    // extracted and record the cache probe, so the next launch re-extracts only
+                    // once the cache itself changed (i.e. the game fetched the newer bundle).
+                    logger.LogWarning(
+                        "The cached static-data bundle is older than the game's catalog (the newer " +
+                        "bundle has not been downloaded yet); using the cached one and watching the " +
+                        "cache for changes.");
+                }
+
+                WriteMarker(markerPath, new Marker(gameStamp, cacheProbe, info.BundlePath, Stamp(info.BundlePath)));
+            }
+            else
+            {
+                logger.LogWarning("The extractor found no usable static-data bundle in the Unity cache.");
+            }
         }
-        catch (Exception e)
+        else if (needsExtract && !extractor.IsAvailable)
         {
-            Explain(logger, paths, $"extraction failed: {e.Message}");
+            logger.LogWarning("This build has no static-data extractor compiled in (UseUnityData=false).");
+        }
+
+        // 3. tables the bundle does not carry (or carries in an older version than the install)
+        var bundleTicks = 0L;
+        var bundleForTicks = info.BundlePath ?? marker?.BundlePath;
+        if (bundleForTicks is not null && File.Exists(bundleForTicks))
+            bundleTicks = File.GetLastWriteTimeUtc(bundleForTicks).Ticks;
+        var tablesCopied = SyncTablesFromGame(paths, logger, bundleTicks);
+        if (tablesCopied > 0) StaticData.Initialize(paths.StaticDataDir);
+
+        if (StaticData.DataFileCount == 0)
+        {
+            Explain(logger, paths);
             return;
         }
 
-        StaticData.Initialize(paths.StaticDataDir);
-        if (written > 0 && StaticData.DataFileCount > 0)
-        {
-            if (stamp is not null) WriteMarker(markerPath, stamp);
-            OverlayMissingTablesFromGame(paths, logger);
-            Report(logger, paths);
-            return;
-        }
-
-        Explain(logger, paths, "the extractor found no static-data bundle in the Unity cache");
-    }
-
-    private static void Report(ILogger logger, LocalPaths paths)
-    {
         logger.LogInformation("Static data ready: {Files} table file(s), {Localize} localize file(s) in {Dir}",
             StaticData.DataFileCount, StaticData.LocalizeFileCount, paths.StaticDataDir);
     }
 
     /// <summary>
-    /// Cheap version stamp of the installation: GameAssembly.dll changes on every game update,
-    /// which is exactly when the cached tables can be stale.
+    /// Copies the game installation's tables into STATIC_DATA_DIR. Missing files are added; a
+    /// file is replaced when its size differs and the installation's copy is newer than the
+    /// bundle we extracted from (that is a data-only patch).
     /// </summary>
-    private static string? GameStamp(LocalPaths paths)
+    private static int SyncTablesFromGame(LocalPaths paths, ILogger logger, long bundleTicks = 0)
     {
-        if (string.IsNullOrWhiteSpace(paths.GameDir)) return null;
-        var assembly = Path.Combine(paths.GameDir, "GameAssembly.dll");
-        if (!File.Exists(assembly)) return null;
-
-        var info = new FileInfo(assembly);
-        return $"{info.Length}-{info.LastWriteTimeUtc.Ticks}";
-    }
-
-    private static string? ReadMarker(string path)
-    {
-        try { return File.Exists(path) ? File.ReadAllText(path).Trim() : null; }
-        catch { return null; }
-    }
-
-    private static void WriteMarker(string path, string stamp)
-    {
-        try
-        {
-            Directory.CreateDirectory(Path.GetDirectoryName(path)!);
-            File.WriteAllText(path, stamp);
-        }
-        catch { /* a failed marker only costs one extra extraction */ }
-    }
-
-    /// <summary>
-    /// Copies <c>Localize/en/*.json</c> out of the game installation
-    /// (<c>LimbusCompany_Data/Assets/Resources_moved/Localize/en</c>) into STATIC_DATA_DIR.
-    /// These files are not in the addressables static bundle, so this is the only local source.
-    /// Returns the number of files copied.
-    /// </summary>
-    private static int OverlayLocalizeFromGame(LocalPaths paths, ILogger logger)
-    {
-        var moved = ResourcesMovedDir(paths);
-        if (moved is null) return 0;
-
-        var source = Path.Combine(moved, "Localize", "en");
-        if (!Directory.Exists(source)) return 0;
-
-        var target = Path.Combine(paths.StaticDataDir, "Localize", "en");
-        var copied = CopyMissing(source, target, overwrite: false);
-        if (copied > 0)
-        {
-            StaticData.Initialize(paths.StaticDataDir);
-            logger.LogInformation("Localize tables copied from the game installation: {Files} file(s)", copied);
-        }
-
-        return copied;
-    }
-
-    /// <summary>
-    /// Fills in tables the addressables bundle does not carry (the disk tree is the base game
-    /// set). Existing files always win: the bundle contents are newer. Returns files copied.
-    /// </summary>
-    private static int OverlayMissingTablesFromGame(LocalPaths paths, ILogger logger)
-    {
-        var moved = ResourcesMovedDir(paths);
-        if (moved is null) return 0;
-
-        var source = Path.Combine(moved, "StaticData", "static-data");
+        var source = Path.Combine(ResourcesMovedDir(paths) ?? "", "StaticData", "static-data");
         if (!Directory.Exists(source)) return 0;
 
         var target = Path.Combine(paths.StaticDataDir, "StaticData", "static-data");
         Directory.CreateDirectory(target);
 
-        var known = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
-        foreach (var existing in Directory.EnumerateFiles(target, "*.json", SearchOption.AllDirectories))
-            known.Add(Path.GetFileNameWithoutExtension(existing));
-        foreach (var flat in Directory.EnumerateFiles(paths.StaticDataDir, "*.json", SearchOption.TopDirectoryOnly))
-            known.Add(Path.GetFileNameWithoutExtension(flat));
+        var existing = new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase);
+        foreach (var file in Directory.EnumerateFiles(target, "*.json", SearchOption.AllDirectories))
+            existing[Path.GetFileNameWithoutExtension(file)] = file;
+        foreach (var file in Directory.EnumerateFiles(paths.StaticDataDir, "*.json", SearchOption.TopDirectoryOnly))
+            existing.TryAdd(Path.GetFileNameWithoutExtension(file), file);
 
         var copied = 0;
         foreach (var file in Directory.EnumerateFiles(source, "*.json", SearchOption.AllDirectories))
         {
-            if (!known.Add(Path.GetFileNameWithoutExtension(file))) continue;
+            var name = Path.GetFileNameWithoutExtension(file);
+            var sourceInfo = new FileInfo(file);
 
-            var relative = Path.GetRelativePath(source, file);
-            var destination = Path.Combine(target, relative);
+            if (existing.TryGetValue(name, out var current))
+            {
+                // The bundle stays authoritative. Without a known bundle timestamp we never
+                // overwrite: guessing would let the (older) install tree downgrade the tables
+                // the extraction just produced.
+                if (bundleTicks == 0) continue;
+
+                var currentInfo = new FileInfo(current);
+                if (currentInfo.Length != sourceInfo.Length && sourceInfo.LastWriteTimeUtc.Ticks > bundleTicks)
+                {
+                    File.Copy(file, current, overwrite: true);
+                    copied++;
+                    logger.LogInformation("Table replaced from the game installation: {Name}", name);
+                }
+
+                continue;
+            }
+
+            var destination = Path.Combine(target, Path.GetRelativePath(source, file));
             Directory.CreateDirectory(Path.GetDirectoryName(destination)!);
             File.Copy(file, destination, overwrite: false);
+            existing[name] = destination;
             copied++;
-        }
-
-        if (copied > 0)
-        {
-            StaticData.Initialize(paths.StaticDataDir);
-            logger.LogInformation("Static tables only present in the game installation: {Files} file(s)", copied);
         }
 
         return copied;
     }
+
+    /// <summary>Copies files that are missing or whose size/mtime differ. Returns files copied.</summary>
+    private static int SyncTree(string? sourceDir, string targetDir, bool overwriteOnChange)
+    {
+        if (string.IsNullOrEmpty(sourceDir) || !Directory.Exists(sourceDir)) return 0;
+
+        Directory.CreateDirectory(targetDir);
+        var copied = 0;
+        foreach (var file in Directory.EnumerateFiles(sourceDir, "*", SearchOption.AllDirectories))
+        {
+            var destination = Path.Combine(targetDir, Path.GetRelativePath(sourceDir, file));
+            var sourceInfo = new FileInfo(file);
+            var destinationInfo = new FileInfo(destination);
+
+            var copy = !destinationInfo.Exists
+                       || (overwriteOnChange &&
+                           (destinationInfo.Length != sourceInfo.Length ||
+                            destinationInfo.LastWriteTimeUtc != sourceInfo.LastWriteTimeUtc));
+
+            if (!copy) continue;
+
+            Directory.CreateDirectory(Path.GetDirectoryName(destination)!);
+            File.Copy(file, destination, overwrite: true);
+            copied++;
+        }
+
+        return copied;
+    }
+
+    private static bool CanExtract(LocalPaths paths)
+    {
+        if (string.IsNullOrWhiteSpace(paths.GameDir) || !Directory.Exists(paths.GameDir)) return false;
+        return true;
+    }
+
+    private static string? LocalizeSource(LocalPaths paths) =>
+        ResourcesMovedDir(paths) is { } moved ? Path.Combine(moved, "Localize", "en") : null;
 
     private static string? ResourcesMovedDir(LocalPaths paths)
     {
@@ -202,37 +217,116 @@ public static class StaticDataBootstrap
         return Directory.Exists(moved) ? moved : null;
     }
 
-    private static int CopyMissing(string sourceDir, string targetDir, bool overwrite)
+    /// <summary>
+    /// Version stamp of the installation. GameAssembly.dll changes with code patches; catalog.bin
+    /// changes whenever addressables content does (data-only patches).
+    /// </summary>
+    private static string GameStamp(LocalPaths paths)
     {
-        Directory.CreateDirectory(targetDir);
-        var copied = 0;
-        foreach (var file in Directory.EnumerateFiles(sourceDir, "*", SearchOption.AllDirectories))
+        if (string.IsNullOrWhiteSpace(paths.GameDir)) return "no-game-dir";
+        var parts = new List<string>
         {
-            var relative = Path.GetRelativePath(sourceDir, file);
-            var destination = Path.Combine(targetDir, relative);
-            if (!overwrite && File.Exists(destination)) continue;
-
-            Directory.CreateDirectory(Path.GetDirectoryName(destination)!);
-            File.Copy(file, destination, overwrite);
-            copied++;
-        }
-
-        return copied;
+            Stamp(Path.Combine(paths.GameDir, "GameAssembly.dll")) ?? "-",
+            Stamp(Path.Combine(paths.GameDir, "LimbusCompany_Data", "StreamingAssets", "aa", "catalog.bin")) ?? "-",
+        };
+        return string.Join('|', parts);
     }
 
-    /// The actionable half of a failure: what is missing, and the two ways to fix it.
-    private static void Explain(ILogger logger, LocalPaths paths, string reason)
+    private static string? Stamp(string? path)
+    {
+        if (string.IsNullOrEmpty(path)) return null;
+        var info = new FileInfo(path);
+        return info.Exists ? $"{info.Length}-{info.LastWriteTimeUtc.Ticks}" : null;
+    }
+
+    private static bool IsBundleBehindCatalog(LocalPaths paths, string? bundlePath)
+    {
+        if (string.IsNullOrWhiteSpace(paths.GameDir) || string.IsNullOrEmpty(bundlePath)) return false;
+        var catalog = new FileInfo(Path.Combine(paths.GameDir, "LimbusCompany_Data", "StreamingAssets", "aa", "catalog.bin"));
+        var bundle = new FileInfo(bundlePath);
+        if (!catalog.Exists || !bundle.Exists) return false;
+        return bundle.LastWriteTimeUtc < catalog.LastWriteTimeUtc;
+    }
+
+    /// <summary>
+    /// Cheap fingerprint of the Unity addressables cache (file count + newest mtime of every
+    /// <c>&lt;outer&gt;/&lt;inner&gt;/__data</c>). A changed probe means this machine downloaded
+    /// something new, which is the only way a newer bundle can appear.
+    /// </summary>
+    private static string? CacheProbe()
+    {
+        try
+        {
+            var localLow = Path.Combine(
+                Environment.GetFolderPath(Environment.SpecialFolder.UserProfile), "AppData", "LocalLow", "Unity");
+            if (!Directory.Exists(localLow)) return null;
+
+            var root = Directory.EnumerateDirectories(localLow)
+                .FirstOrDefault(d => Path.GetFileName(d).StartsWith("ProjectMoon", StringComparison.OrdinalIgnoreCase));
+            if (root is null) return null;
+
+            var count = 0;
+            var newest = 0L;
+            foreach (var outer in Directory.EnumerateDirectories(root))
+            foreach (var inner in Directory.EnumerateDirectories(outer))
+            {
+                var data = Path.Combine(inner, "__data");
+                var info = new FileInfo(data);
+                if (!info.Exists) continue;
+
+                count++;
+                if (info.LastWriteTimeUtc.Ticks > newest) newest = info.LastWriteTimeUtc.Ticks;
+            }
+
+            return $"{count}-{newest}";
+        }
+        catch
+        {
+            return null;
+        }
+    }
+
+    private static Marker? ReadMarker(string path)
+    {
+        try
+        {
+            if (!File.Exists(path)) return null;
+            var json = File.ReadAllText(path);
+            return System.Text.Json.JsonSerializer.Deserialize<Marker>(json);
+        }
+        catch
+        {
+            return null;
+        }
+    }
+
+    private static void WriteMarker(string path, Marker marker)
+    {
+        try
+        {
+            Directory.CreateDirectory(Path.GetDirectoryName(path)!);
+            File.WriteAllText(path, System.Text.Json.JsonSerializer.Serialize(marker));
+        }
+        catch
+        {
+            // a lost marker only costs one extra extraction
+        }
+    }
+
+    private sealed record Marker(string GameStamp, string? CacheProbe, string? BundlePath, string? BundleStamp);
+
+    private static void Explain(ILogger logger, LocalPaths paths)
     {
         logger.LogError(
-            "No static data available ({Reason}).\n" +
-            "  The server will keep running, but game features that need the static tables " +
-            "(identities, egos, mirror dungeon, story maps, localize) will be empty.\n" +
+            "No static data available.\n" +
+            "  The server keeps running, but features that need the static tables (identities, " +
+            "egos, mirror dungeon, story maps, localize) will be empty.\n" +
             "  Fix it by either:\n" +
             "    1) launching the game once so its Unity cache is populated, then restarting this " +
             "server with LIMBUS_GAME_DIR pointing at the game directory; or\n" +
             "    2) pointing STATIC_DATA_DIR at a directory that already contains " +
             "StaticData/static-data and Localize/en.\n" +
             "  Looked for static data in: {Dir}",
-            reason, paths.StaticDataDir);
+            paths.StaticDataDir);
     }
 }
