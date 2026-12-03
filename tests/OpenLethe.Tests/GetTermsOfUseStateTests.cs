@@ -11,8 +11,11 @@ public class GetTermsOfUseStateTests : IClassFixture<GetTermsOfUseStateTests.Fac
 {
     public sealed class Factory : WebApplicationFactory<Program>
     {
-        protected override void ConfigureWebHost(Microsoft.AspNetCore.Hosting.IWebHostBuilder b) =>
+        protected override void ConfigureWebHost(Microsoft.AspNetCore.Hosting.IWebHostBuilder b)
+        {
+            TestHost.UseIsolatedDb(b);
             b.UseSetting("Auth:JwtSecret", "terms-test-secret-terms-test-secret-terms-test");
+        }
     }
 
     private readonly Factory _f;

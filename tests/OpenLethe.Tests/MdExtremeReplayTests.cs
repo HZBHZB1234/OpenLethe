@@ -5,8 +5,8 @@ using OpenLethe.Data;
 using OpenLethe.Server.Auth;
 using OpenLethe.Tests.Replay;
 
-[Collection("postgres")]
-public class MdExtremeReplayTests(PostgresFixture db)
+[Collection("db")]
+public class MdExtremeReplayTests(SqliteFixture db)
 {
     // Endpoints this slice asserts (already correct). Grows each slice until it's all of
     // them. The 5 seeded here all turned out to have genuine deterministic divergences on
@@ -262,7 +262,7 @@ public class MdExtremeReplayTests(PostgresFixture db)
     public async Task Replays_CoveredEndpoints_Match()
     {
         db.RequireDb();
-        await using var factory = new DbWebAppFactory(db.ConnectionString);
+        await using var factory = new DbWebAppFactory(db.DbPath);
 
         var name = $"replay_{Guid.NewGuid():N}";
         string jwt;

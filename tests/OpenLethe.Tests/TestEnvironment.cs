@@ -1,9 +1,7 @@
 using System.Runtime.CompilerServices;
 
-// Keeps the suite hermetic. Runs before any test or WebApplicationFactory host is
-// built, so Program.cs never reads the developer's .env: without this, whatever is
-// in the repo-root .env (connection string, CLIENT_ID, FRONTEND_URL) silently
-// becomes the configuration under test and the results depend on the machine.
+// Keeps the suite hermetic. Runs before any test or WebApplicationFactory host is built, so
+// Program.cs sees the test environment and not the developer's machine.
 internal static class TestEnvironment
 {
     // MD_STARLIGHT=off: the server pins owned starlight to 99999 by default; the replay goldens
@@ -11,7 +9,33 @@ internal static class TestEnvironment
     [ModuleInitializer]
     internal static void Init()
     {
+        // The server no longer loads .env (it has no cloud config); the flag is kept harmless
+        // for any straggler and tells the app this is a test host.
         Environment.SetEnvironmentVariable("OPENLETHE_NO_DOTENV", "1");
         Environment.SetEnvironmentVariable("MD_STARLIGHT", "off");
+
+        // Static data is read from the local machine now. The repo's OpenLethe.Resources
+        // directory is laid out exactly like STATIC_DATA_DIR (StaticData/ + Localize/), so the
+        // development tables stand in for the player's extracted ones.
+        Environment.SetEnvironmentVariable("STATIC_DATA_DIR", RepoResourcesDir());
+
+        // A non-loopback value here would make every host refuse to start (Program's bind
+        // guard). Tests use the in-process test server, which binds nothing.
+        Environment.SetEnvironmentVariable("ASPNETCORE_URLS", null);
+        Environment.SetEnvironmentVariable("urls", null);
+
+        // Never extract during tests: the fixture ships its own tables.
+        Environment.SetEnvironmentVariable("LIMBUS_GAME_DIR", null);
+    }
+
+    /// Walks up from the test binary to the solution root, then into the resources project.
+    private static string RepoResourcesDir()
+    {
+        var dir = new DirectoryInfo(AppContext.BaseDirectory);
+        while (dir is not null && !File.Exists(Path.Combine(dir.FullName, "OpenLethe.sln")))
+            dir = dir.Parent;
+
+        var root = dir?.FullName ?? AppContext.BaseDirectory;
+        return Path.Combine(root, "src", "OpenLethe.Resources");
     }
 }

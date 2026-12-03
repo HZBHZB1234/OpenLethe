@@ -166,8 +166,8 @@ public class MdCatalogTests
 }
 
 // The upload -> catalog -> handler path end to end.
-[Collection("postgres")]
-public class MdCatalogEndpointTests(PostgresFixture db)
+[Collection("db")]
+public class MdCatalogEndpointTests(SqliteFixture db)
 {
     private static object Body(string jwt, object p) => new
     {
@@ -179,7 +179,7 @@ public class MdCatalogEndpointTests(PostgresFixture db)
     public async Task UploadedGiftsAndPacks_ReachTheEgoGiftRecord()
     {
         db.RequireDb();
-        await using var f = new DbWebAppFactory(db.ConnectionString);
+        await using var f = new DbWebAppFactory(db.DbPath);
         var name = $"catalog_{Guid.NewGuid():N}";
         string jwt;
         using (var scope = f.Services.CreateScope())
@@ -237,7 +237,7 @@ public class MdCatalogEndpointTests(PostgresFixture db)
     public async Task BattleUpload_KeepsTheStagesRewardList()
     {
         db.RequireDb();
-        await using var f = new DbWebAppFactory(db.ConnectionString);
+        await using var f = new DbWebAppFactory(db.DbPath);
         var name = $"catalog_{Guid.NewGuid():N}";
         string jwt;
         using (var scope = f.Services.CreateScope())

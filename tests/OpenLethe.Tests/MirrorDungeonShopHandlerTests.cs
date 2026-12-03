@@ -7,8 +7,8 @@ using OpenLethe.Server;
 using OpenLethe.Server.Auth;
 using OpenLethe.Server.Wire;
 
-[Collection("postgres")]
-public class MirrorDungeonShopHandlerTests(PostgresFixture db)
+[Collection("db")]
+public class MirrorDungeonShopHandlerTests(SqliteFixture db)
 {
     private static object Body(string jwt, object p) => new { userAuth = new { authCode = jwt }, parameters = p };
 
@@ -40,7 +40,7 @@ public class MirrorDungeonShopHandlerTests(PostgresFixture db)
     public async Task PurchaseHealMirrorDungeon_Idx0_HealsOneUnitAndDeductsCost()
     {
         db.RequireDb();
-        await using var f = new DbWebAppFactory(db.ConnectionString);
+        await using var f = new DbWebAppFactory(db.DbPath);
         var (jwt, name) = await NewAccount(f);
         var client = f.CreateClient();
         await client.PostAsJsonAsync("/api/EnterMirrorDungeon", Body(jwt, new { dungeonid = 4, idx = 0 }));
@@ -68,7 +68,7 @@ public class MirrorDungeonShopHandlerTests(PostgresFixture db)
     public async Task PurchaseHealMirrorDungeon_Idx1_HealsAllUnits()
     {
         db.RequireDb();
-        await using var f = new DbWebAppFactory(db.ConnectionString);
+        await using var f = new DbWebAppFactory(db.DbPath);
         var (jwt, _) = await NewAccount(f);
         var client = f.CreateClient();
         await client.PostAsJsonAsync("/api/EnterMirrorDungeon", Body(jwt, new { dungeonid = 4, idx = 0 }));
@@ -98,7 +98,7 @@ public class MirrorDungeonShopHandlerTests(PostgresFixture db)
     public async Task PurchaseHealMirrorDungeon_NoSave_Returns500()
     {
         db.RequireDb();
-        await using var f = new DbWebAppFactory(db.ConnectionString);
+        await using var f = new DbWebAppFactory(db.DbPath);
         var (jwt, _) = await NewAccount(f);
         var client = f.CreateClient();
 
@@ -110,7 +110,7 @@ public class MirrorDungeonShopHandlerTests(PostgresFixture db)
     public async Task PurchaseEgoGiftMirrorDungeon_BuysFromEgpool()
     {
         db.RequireDb();
-        await using var f = new DbWebAppFactory(db.ConnectionString);
+        await using var f = new DbWebAppFactory(db.DbPath);
         var (jwt, name) = await NewAccount(f);
         var client = f.CreateClient();
         await client.PostAsJsonAsync("/api/EnterMirrorDungeon", Body(jwt, new { dungeonid = 4, idx = 0 }));
@@ -141,7 +141,7 @@ public class MirrorDungeonShopHandlerTests(PostgresFixture db)
     public async Task SellEgoGiftMirrorDungeon_RefundsHalfPriceAndRemoves()
     {
         db.RequireDb();
-        await using var f = new DbWebAppFactory(db.ConnectionString);
+        await using var f = new DbWebAppFactory(db.DbPath);
         var (jwt, name) = await NewAccount(f);
         var client = f.CreateClient();
         await client.PostAsJsonAsync("/api/EnterMirrorDungeon", Body(jwt, new { dungeonid = 4, idx = 0 }));
@@ -171,7 +171,7 @@ public class MirrorDungeonShopHandlerTests(PostgresFixture db)
         Assert.NotNull(ego);
         Assert.NotNull(ego!.upgradeDataList);
 
-        await using var f = new DbWebAppFactory(db.ConnectionString);
+        await using var f = new DbWebAppFactory(db.DbPath);
         var (jwt, name) = await NewAccount(f);
         var client = f.CreateClient();
         await client.PostAsJsonAsync("/api/EnterMirrorDungeon", Body(jwt, new { dungeonid = 4, idx = 0 }));
@@ -196,7 +196,7 @@ public class MirrorDungeonShopHandlerTests(PostgresFixture db)
     public async Task UpgradeEgoGiftMirrorDungeon_UnknownEgoId_Returns500()
     {
         db.RequireDb();
-        await using var f = new DbWebAppFactory(db.ConnectionString);
+        await using var f = new DbWebAppFactory(db.DbPath);
         var (jwt, _) = await NewAccount(f);
         var client = f.CreateClient();
         await client.PostAsJsonAsync("/api/EnterMirrorDungeon", Body(jwt, new { dungeonid = 4, idx = 0 }));
@@ -209,7 +209,7 @@ public class MirrorDungeonShopHandlerTests(PostgresFixture db)
     public async Task AcquireRewardEgoGiftsMirrorDungeon_AcquiresSelectedPoolEntryAndClearsRre()
     {
         db.RequireDb();
-        await using var f = new DbWebAppFactory(db.ConnectionString);
+        await using var f = new DbWebAppFactory(db.DbPath);
         var (jwt, name) = await NewAccount(f);
         var client = f.CreateClient();
         await client.PostAsJsonAsync("/api/EnterMirrorDungeon", Body(jwt, new { dungeonid = 4, idx = 0 }));
@@ -234,7 +234,7 @@ public class MirrorDungeonShopHandlerTests(PostgresFixture db)
     public async Task RejectRewardEgoGiftsMirrorDungeon_ClearsRre()
     {
         db.RequireDb();
-        await using var f = new DbWebAppFactory(db.ConnectionString);
+        await using var f = new DbWebAppFactory(db.DbPath);
         var (jwt, name) = await NewAccount(f);
         var client = f.CreateClient();
         await client.PostAsJsonAsync("/api/EnterMirrorDungeon", Body(jwt, new { dungeonid = 4, idx = 0 }));
@@ -255,7 +255,7 @@ public class MirrorDungeonShopHandlerTests(PostgresFixture db)
     public async Task AcquireMirrorDungeonExitReward_ClearsMdSaveInfo()
     {
         db.RequireDb();
-        await using var f = new DbWebAppFactory(db.ConnectionString);
+        await using var f = new DbWebAppFactory(db.DbPath);
         var (jwt, name) = await NewAccount(f);
         var client = f.CreateClient();
         await client.PostAsJsonAsync("/api/EnterMirrorDungeon", Body(jwt, new { dungeonid = 4, idx = 0 }));
@@ -274,7 +274,7 @@ public class MirrorDungeonShopHandlerTests(PostgresFixture db)
         // claims after the run is gone) must get an answer, not a 500, and GetDungeonSaveInfoAll
         // must then say "no run" (-1) - otherwise the client sits on "unclaimed rewards" forever.
         db.RequireDb();
-        await using var f = new DbWebAppFactory(db.ConnectionString);
+        await using var f = new DbWebAppFactory(db.DbPath);
         var (jwt, name) = await NewAccount(f);
         var client = f.CreateClient();
         await client.PostAsJsonAsync("/api/EnterMirrorDungeon", Body(jwt, new { dungeonid = 8, idx = 0 }));
@@ -306,7 +306,7 @@ public class MirrorDungeonShopHandlerTests(PostgresFixture db)
     public async Task SelectFormationMirrorDungeon_BuildsDulAndSetsStartBufPoint()
     {
         db.RequireDb();
-        await using var f = new DbWebAppFactory(db.ConnectionString);
+        await using var f = new DbWebAppFactory(db.DbPath);
         var (jwt, name) = await NewAccount(f);
         var client = f.CreateClient();
         await client.PostAsJsonAsync("/api/EnterMirrorDungeon", Body(jwt, new { dungeonid = 4, idx = 0 }));
@@ -341,7 +341,7 @@ public class MirrorDungeonShopHandlerTests(PostgresFixture db)
     public async Task PurchaseFormationMirrorDungeon_SwapsUnitAndEgoIdsAndDeductsCost()
     {
         db.RequireDb();
-        await using var f = new DbWebAppFactory(db.ConnectionString);
+        await using var f = new DbWebAppFactory(db.DbPath);
         var (jwt, name) = await NewAccount(f);
         var client = f.CreateClient();
         await client.PostAsJsonAsync("/api/EnterMirrorDungeon", Body(jwt, new { dungeonid = 4, idx = 0 }));

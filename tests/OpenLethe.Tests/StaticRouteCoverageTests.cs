@@ -8,8 +8,11 @@ public class StaticRouteCoverageTests : IClassFixture<StaticRouteCoverageTests.F
 {
     public sealed class Factory : WebApplicationFactory<Program>
     {
-        protected override void ConfigureWebHost(Microsoft.AspNetCore.Hosting.IWebHostBuilder b) =>
+        protected override void ConfigureWebHost(Microsoft.AspNetCore.Hosting.IWebHostBuilder b)
+        {
+            TestHost.UseIsolatedDb(b);
             b.UseSetting("Auth:JwtSecret", "static-route-coverage-test-secret-static-route-coverage-test-secret");
+        }
     }
 
     private readonly Factory _factory;

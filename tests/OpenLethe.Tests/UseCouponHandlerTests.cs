@@ -5,14 +5,14 @@ using Microsoft.Extensions.DependencyInjection;
 using OpenLethe.Data;
 using OpenLethe.Server.Auth;
 
-[Collection("postgres")]
-public class UseCouponHandlerTests(PostgresFixture db)
+[Collection("db")]
+public class UseCouponHandlerTests(SqliteFixture db)
 {
     [SkippableFact]
     public async Task UseCoupon_ReturnsState1_WithPersonalitiesAndUserInfo()
     {
         db.RequireDb();
-        await using var f = new DbWebAppFactory(db.ConnectionString);
+        await using var f = new DbWebAppFactory(db.DbPath);
         var name = $"coup_{Guid.NewGuid():N}";
         string jwt;
         using (var scope = f.Services.CreateScope())

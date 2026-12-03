@@ -7,8 +7,8 @@ using OpenLethe.Server;
 using OpenLethe.Server.Auth;
 using OpenLethe.Server.Wire;
 
-[Collection("postgres")]
-public class MirrorDungeonHandlerTests(PostgresFixture db)
+[Collection("db")]
+public class MirrorDungeonHandlerTests(SqliteFixture db)
 {
     private static object Body(string jwt, object p) => new { userAuth = new { authCode = jwt }, parameters = p };
 
@@ -25,7 +25,7 @@ public class MirrorDungeonHandlerTests(PostgresFixture db)
     public async Task EnterMirrorDungeon_PersistsFixedSave()
     {
         db.RequireDb();
-        await using var f = new DbWebAppFactory(db.ConnectionString);
+        await using var f = new DbWebAppFactory(db.DbPath);
         var (jwt, name) = await NewAccount(f);
         var client = f.CreateClient();
 
@@ -57,7 +57,7 @@ public class MirrorDungeonHandlerTests(PostgresFixture db)
     public async Task ReEnterMirrorDungeon_EchoesStoredSave()
     {
         db.RequireDb();
-        await using var f = new DbWebAppFactory(db.ConnectionString);
+        await using var f = new DbWebAppFactory(db.DbPath);
         var (jwt, _) = await NewAccount(f);
         var client = f.CreateClient();
         await client.PostAsJsonAsync("/api/EnterMirrorDungeon", Body(jwt, new { dungeonid = 4, idx = 0 }));
@@ -74,7 +74,7 @@ public class MirrorDungeonHandlerTests(PostgresFixture db)
     public async Task GetDungeonSaveInfoAll_AfterEnterMirrorDungeon_ReturnsRealDungeonId()
     {
         db.RequireDb();
-        await using var f = new DbWebAppFactory(db.ConnectionString);
+        await using var f = new DbWebAppFactory(db.DbPath);
         var (jwt, _) = await NewAccount(f);
         var client = f.CreateClient();
         await client.PostAsJsonAsync("/api/EnterMirrorDungeon", Body(jwt, new { dungeonid = 4, idx = 1 }));

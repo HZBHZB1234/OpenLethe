@@ -1,93 +1,88 @@
+using Microsoft.Data.Sqlite;
 using Microsoft.EntityFrameworkCore;
 
 namespace OpenLethe.Data;
 
 public sealed class AccountStore(AppDbContext ctx)
 {
+    /// Persist mutations made to a tracked account (admin panel, dashboard reset).
+    public Task<int> SaveAsync(CancellationToken ct = default) => ctx.SaveChangesAsync(ct);
+
     public Task<Account?> FindByUsernameAsync(string username, CancellationToken ct = default) =>
         ctx.Accounts.SingleOrDefaultAsync(a => a.Username == username, ct);
 
     /// Just the IngameId, for callers that only need to know the account exists and who
-    /// it is. Loading the entity instead would detoast all fifteen jsonb documents.
+    /// it is. Loading the entity instead would read a dozen JSON documents nobody asked for.
     public Task<int?> FindIngameIdAsync(string username, CancellationToken ct = default) =>
         ctx.Accounts.Where(a => a.Username == username)
             .Select(a => (int?)a.IngameId).SingleOrDefaultAsync(ct);
 
-    public Task<Account?> FindByDiscordIdAsync(string discordId, CancellationToken ct = default) =>
-        ctx.Accounts.SingleOrDefaultAsync(a => a.DiscordId == discordId, ct);
+    /// The single account this server serves. A local install has exactly one: the fixed
+    /// local user (see LocalUser), created at startup. Used as the fallback for any request
+    /// whose identity we do not track - every client token we did not mint ourselves.
+    public Task<Account?> GetLocalAsync(CancellationToken ct = default) =>
+        ctx.Accounts.OrderBy(a => a.CreatedAt).ThenBy(a => a.Id).FirstOrDefaultAsync(ct);
 
-    /// Rust login_authorized: get_by_discord_id, else create.
-    ///
-    /// The account is named by the SNOWFLAKE, not by the Discord display name.
-    /// Username is this server's identity key - it is what every handler resolves
-    /// the JWT `sub` against - so it has to be unique and stable, which a display
-    /// name is neither. The display name travels in the token's `name` claim, which
-    /// is where Rust keeps it too.
-    ///
-    /// Null when a non-Discord account already squats that username; the caller
-    /// must not adopt it, or the squatter's token would resolve to this account.
-    public async Task<Account?> GetOrCreateByDiscordIdAsync(
-        string discordId, CancellationToken ct = default)
-    {
-        var existing = await FindByDiscordIdAsync(discordId, ct);
-        if (existing is not null) return existing;
+    /// Returns the local account, creating it under `username` on first run. An account
+    /// renamed from /admin keeps its row: only a database with no account at all gets a
+    /// new one, so the name is presentation, not identity.
+    public async Task<Account?> GetOrCreateLocalAsync(string username, CancellationToken ct = default) =>
+        await GetLocalAsync(ct) ?? await GetOrCreateByUsernameAsync(username, ct) ?? await GetLocalAsync(ct);
 
-        if (await FindByUsernameAsync(discordId, ct) is not null) return null;
-
-        // One save, not two: a row written without its DiscordId would be an
-        // unclaimed account named after the snowflake, which /auth/login would then
-        // hand to anyone asking for it.
-        var created = await CreateAsync(discordId, ct, discordId);
-        if (created is not null) return created;
-
-        // Lost the insert race to a concurrent first login; their row is ours too.
-        return await FindByDiscordIdAsync(discordId, ct);
-    }
-
-    /// Null when the username belongs to a Discord-linked account. Those are
-    /// reachable only through the OAuth flow: /auth/login takes any username on
-    /// trust, so without this guard anyone could name a Discord user's account and
-    /// be handed a token that resolves to it.
+    /// Get-or-create by name, for tests and for the first-run account.
     public async Task<Account?> GetOrCreateByUsernameAsync(string username, CancellationToken ct = default)
     {
         var existing = await FindByUsernameAsync(username, ct);
-        if (existing is not null) return existing.DiscordId is null ? existing : null;
+        if (existing is not null) return existing;
 
         var created = await CreateAsync(username, ct);
         if (created is not null) return created;
 
-        // Lost the insert race to a concurrent first login; re-apply the same rule.
-        existing = await FindByUsernameAsync(username, ct);
-        return existing?.DiscordId is null ? existing : null;
+        // Lost the insert race (or the name is taken by a concurrent writer): read theirs.
+        return await FindByUsernameAsync(username, ct);
     }
 
-    /// Null on a unique-key collision: a concurrent request created the row between
-    /// our find and our insert. Callers re-fetch; the unique indexes guarantee the
-    /// winner's row is the one they get. IngameId itself is DB-generated (identity),
-    /// so ids never collide no matter how many writers race.
-    private async Task<Account?> CreateAsync(string username, CancellationToken ct, string? discordId = null)
+    /// Null when 32 attempts all lost to concurrent writers - a caller re-fetches and
+    /// gets the winner's row. SQLite has no identity columns outside the primary key, so
+    /// IngameId is app-assigned: read max+1, insert, retry on a unique violation. The
+    /// server is single-user, so this only ever races itself (startup + a first request).
+    private async Task<Account?> CreateAsync(string username, CancellationToken ct)
     {
-        var now = DateTime.UtcNow;
-        var account = new Account
+        for (var attempt = 0; attempt < 32; attempt++)
         {
-            Id = Guid.NewGuid(),
-            Username = username,
-            DiscordId = discordId,
-            CreatedAt = now,
-            UpdatedAt = now,
-        };
-        ctx.Accounts.Add(account);
-        try
-        {
-            await ctx.SaveChangesAsync(ct);
+            var nextId = (await ctx.Accounts.MaxAsync(a => (int?)a.IngameId, ct) ?? 0) + 1;
+            var now = DateTime.UtcNow;
+            var account = new Account
+            {
+                Id = Guid.NewGuid(),
+                Username = username,
+                IngameId = nextId,
+                CreatedAt = now,
+                UpdatedAt = now,
+            };
+            ctx.Accounts.Add(account);
+            try
+            {
+                await ctx.SaveChangesAsync(ct);
+                return account;
+            }
+            catch (DbUpdateException e) when (IsRetryable(e))
+            {
+                // Detach the failed insert so this context stays usable for the retry.
+                ctx.Entry(account).State = EntityState.Detached;
+
+                // The name itself is taken: that is the winner's row, not a new account.
+                if (await FindByUsernameAsync(username, ct) is not null) return null;
+
+                // SQLite serializes writers; back off so the retry does not collide again.
+                await Task.Delay(5 + attempt * 5, ct);
+            }
         }
-        catch (DbUpdateException e) when (
-            e.InnerException is Npgsql.PostgresException { SqlState: Npgsql.PostgresErrorCodes.UniqueViolation })
-        {
-            // Detach the failed insert so this context stays usable for the re-fetch.
-            ctx.Entry(account).State = EntityState.Detached;
-            return null;
-        }
-        return account;
+        return null;
     }
+
+    // SQLITE_CONSTRAINT (19: a unique index rejected the row) or SQLITE_BUSY (5: another
+    // connection held the write lock past the busy timeout).
+    private static bool IsRetryable(DbUpdateException e) =>
+        e.InnerException is SqliteException { SqliteErrorCode: 19 or 5 };
 }

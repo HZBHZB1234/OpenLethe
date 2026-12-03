@@ -7,8 +7,8 @@ using OpenLethe.Server;
 using OpenLethe.Server.Auth;
 using OpenLethe.Server.Wire;
 
-[Collection("postgres")]
-public class MirrorDungeonMapHandlerTests(PostgresFixture db)
+[Collection("db")]
+public class MirrorDungeonMapHandlerTests(SqliteFixture db)
 {
     private static object Body(string jwt, object p) => new { userAuth = new { authCode = jwt }, parameters = p };
 
@@ -40,7 +40,7 @@ public class MirrorDungeonMapHandlerTests(PostgresFixture db)
     public async Task FullFlow_AcquireStart_SelectThemeFloor_EnterMapNode()
     {
         db.RequireDb();
-        await using var f = new DbWebAppFactory(db.ConnectionString);
+        await using var f = new DbWebAppFactory(db.DbPath);
         var (jwt, name) = await NewAccount(f);
         var client = f.CreateClient();
         await client.PostAsJsonAsync("/api/EnterMirrorDungeon", Body(jwt, new { dungeonid = 4, idx = 0 }));
@@ -109,7 +109,7 @@ public class MirrorDungeonMapHandlerTests(PostgresFixture db)
     public async Task SelectThemeFloor_NonZeroFloor_GeneratesFloorKeyedMap_HealsParty()
     {
         db.RequireDb();
-        await using var f = new DbWebAppFactory(db.ConnectionString);
+        await using var f = new DbWebAppFactory(db.DbPath);
         var (jwt, name) = await NewAccount(f);
         var client = f.CreateClient();
         await client.PostAsJsonAsync("/api/EnterMirrorDungeon", Body(jwt, new { dungeonid = 4, idx = 0 }));
@@ -172,7 +172,7 @@ public class MirrorDungeonMapHandlerTests(PostgresFixture db)
     public async Task EnterMapNode_NormalShop_FiveSlots_NonShopNode_NoShopInfoAndNrFour()
     {
         db.RequireDb();
-        await using var f = new DbWebAppFactory(db.ConnectionString);
+        await using var f = new DbWebAppFactory(db.DbPath);
         var (jwt, name) = await NewAccount(f);
         var client = f.CreateClient();
         await client.PostAsJsonAsync("/api/EnterMirrorDungeon", Body(jwt, new { dungeonid = 4, idx = 0 }));
@@ -208,7 +208,7 @@ public class MirrorDungeonMapHandlerTests(PostgresFixture db)
     public async Task ExitMapNode_BossNode_QueuesConfirmedBattleCaseAndEnemyBufRewards()
     {
         db.RequireDb();
-        await using var f = new DbWebAppFactory(db.ConnectionString);
+        await using var f = new DbWebAppFactory(db.DbPath);
         var (jwt, name) = await NewAccount(f);
         var client = f.CreateClient();
         await client.PostAsJsonAsync("/api/EnterMirrorDungeon", Body(jwt, new { dungeonid = 4, idx = 0 }));
@@ -286,7 +286,7 @@ public class MirrorDungeonMapHandlerTests(PostgresFixture db)
     public async Task ExitMapNode_AbnoBattleNode_SetsGetEgogiftReward()
     {
         db.RequireDb();
-        await using var f = new DbWebAppFactory(db.ConnectionString);
+        await using var f = new DbWebAppFactory(db.DbPath);
         var (jwt, name) = await NewAccount(f);
         var client = f.CreateClient();
         await client.PostAsJsonAsync("/api/EnterMirrorDungeon", Body(jwt, new { dungeonid = 4, idx = 0 }));
@@ -326,7 +326,7 @@ public class MirrorDungeonMapHandlerTests(PostgresFixture db)
         // action-event option[1] grants TWO normal confirmed gifts (9021, 9134) from a
         // single choice - see md-extreme-run seq20/22.
         db.RequireDb();
-        await using var f = new DbWebAppFactory(db.ConnectionString);
+        await using var f = new DbWebAppFactory(db.DbPath);
         var (jwt, name) = await NewAccount(f);
         var client = f.CreateClient();
         await client.PostAsJsonAsync("/api/EnterMirrorDungeon", Body(jwt, new { dungeonid = 4, idx = 0 }));
@@ -378,7 +378,7 @@ public class MirrorDungeonMapHandlerTests(PostgresFixture db)
     public async Task ExitMapNode_UnknownNodeId_Returns400()
     {
         db.RequireDb();
-        await using var f = new DbWebAppFactory(db.ConnectionString);
+        await using var f = new DbWebAppFactory(db.DbPath);
         var (jwt, _) = await NewAccount(f);
         var client = f.CreateClient();
         await client.PostAsJsonAsync("/api/EnterMirrorDungeon", Body(jwt, new { dungeonid = 4, idx = 0 }));
@@ -399,7 +399,7 @@ public class MirrorDungeonMapHandlerTests(PostgresFixture db)
     public async Task RecreateThemeFloorPoolMirrorDungeon_ReturnsFreshTfps()
     {
         db.RequireDb();
-        await using var f = new DbWebAppFactory(db.ConnectionString);
+        await using var f = new DbWebAppFactory(db.DbPath);
         var (jwt, name) = await NewAccount(f);
         var client = f.CreateClient();
         await client.PostAsJsonAsync("/api/EnterMirrorDungeon", Body(jwt, new { dungeonid = 4, idx = 0 }));
@@ -421,7 +421,7 @@ public class MirrorDungeonMapHandlerTests(PostgresFixture db)
     public async Task SelectThemeFloorMirrorDungeon_UnknownThemeId_Returns500()
     {
         db.RequireDb();
-        await using var f = new DbWebAppFactory(db.ConnectionString);
+        await using var f = new DbWebAppFactory(db.DbPath);
         var (jwt, _) = await NewAccount(f);
         var client = f.CreateClient();
         await client.PostAsJsonAsync("/api/EnterMirrorDungeon", Body(jwt, new { dungeonid = 4, idx = 0 }));
@@ -435,7 +435,7 @@ public class MirrorDungeonMapHandlerTests(PostgresFixture db)
     public async Task AcquireStartEgoGiftsAndCreateThemePoolMirrorDungeon_NoSave_Returns500()
     {
         db.RequireDb();
-        await using var f = new DbWebAppFactory(db.ConnectionString);
+        await using var f = new DbWebAppFactory(db.DbPath);
         var (jwt, _) = await NewAccount(f);
         var client = f.CreateClient();
 

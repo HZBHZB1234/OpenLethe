@@ -10,8 +10,8 @@ using OpenLethe.Tests.Replay;
 /// the captured ground-truth railway state is written to the account row, then
 /// our response is diffed against the captured one through the per-endpoint mask.
 /// The tracker only ever advances from CAPTURED responses.
-[Collection("postgres")]
-public class RailwayReplayTests(PostgresFixture db)
+[Collection("db")]
+public class RailwayReplayTests(SqliteFixture db)
 {
     private static readonly HashSet<string> Covered = new()
     {
@@ -40,7 +40,7 @@ public class RailwayReplayTests(PostgresFixture db)
     public async Task Replays_RailwayRun_Matches()
     {
         db.RequireDb();
-        await using var factory = new DbWebAppFactory(db.ConnectionString);
+        await using var factory = new DbWebAppFactory(db.DbPath);
 
         var name = $"rwreplay_{Guid.NewGuid():N}";
         string jwt;

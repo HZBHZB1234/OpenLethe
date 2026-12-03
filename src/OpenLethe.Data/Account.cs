@@ -8,10 +8,6 @@ public sealed class Account
     public Guid Id { get; set; }
     public string Username { get; set; } = "";
     public int IngameId { get; set; }
-    /// Discord snowflake, set by the /auth OAuth flow. Null for accounts made
-    /// through the username-only dev login, so it is nullable and only unique
-    /// among the rows that have one.
-    public string? DiscordId { get; set; }
     public DateTime CreatedAt { get; set; }
     public DateTime UpdatedAt { get; set; }
 
@@ -22,6 +18,9 @@ public sealed class Account
     public string Personalities { get; set; } = "[]";
     public string Announcers { get; set; } = "[]";
     public string UserInfo { get; set; } = "{}";
+    /// Owned currencies / consumables / cosmetic resources, as the client's
+    /// { item_id, num } rows. Empty means "use the shipped defaults".
+    public string ItemList { get; set; } = "[]";
     public string CustomTheme { get; set; } = "{}";
     public string CustomIdentities { get; set; } = "{}";
     public string CustomEgos { get; set; } = "{}";

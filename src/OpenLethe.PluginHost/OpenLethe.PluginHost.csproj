@@ -1,0 +1,24 @@
+<Project Sdk="Microsoft.NET.Sdk">
+
+  <PropertyGroup>
+    <TargetFramework>net9.0</TargetFramework>
+    <Nullable>enable</Nullable>
+    <ImplicitUsings>enable</ImplicitUsings>
+    <RootNamespace>OpenLethe.Plugins</RootNamespace>
+    <AssemblyName>OpenLethe.PluginHost</AssemblyName>
+    <!-- Plugins are DLL mods loaded into the server process. They compile against this
+         assembly's IPlugin and are loaded through a collectible AssemblyLoadContext. -->
+    <Description>DLL plugin host for the single-player OpenLethe server.</Description>
+  </PropertyGroup>
+
+  <ItemGroup>
+    <!-- IConfiguration / IServiceCollection / IEndpointRouteBuilder come from the shared
+         framework; referencing it keeps the package graph at zero. -->
+    <FrameworkReference Include="Microsoft.AspNetCore.App" />
+  </ItemGroup>
+
+  <ItemGroup>
+    <InternalsVisibleTo Include="OpenLethe.Tests" />
+  </ItemGroup>
+
+</Project>

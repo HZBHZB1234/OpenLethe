@@ -1,18 +1,20 @@
 using Microsoft.AspNetCore.Hosting;
 using Microsoft.AspNetCore.Mvc.Testing;
 
-// Boots the real app against the fixture's Postgres and a fixed JWT secret so
-// tests can mint tokens the running server will accept. Extra settings land on
-// top for tests that flip config switches (login gate, rate limits).
-public class DbWebAppFactory(string connString, params (string Key, string Value)[] settings)
+// Boots the real app against a SQLite file. Each test that mutates the one local account should
+// pass its own database path (SqliteFixture.NewDbPath) so tests cannot see each other's edits.
+// Extra settings land on top for tests that flip config switches (paths, plugin loading, ...).
+public class DbWebAppFactory(string dbPath, params (string Key, string Value)[] settings)
     : WebApplicationFactory<Program>
 {
     public const string TestSecret = "integration-test-secret-integration-test-secret";
 
     protected override void ConfigureWebHost(IWebHostBuilder builder)
     {
-        builder.UseSetting("ConnectionStrings:Postgres", connString);
+        builder.UseSetting("DbPath", dbPath);
         builder.UseSetting("Auth:JwtSecret", TestSecret);
+        // No plugin directory in the test host; keep the log clean and loading deterministic.
+        builder.UseSetting("Plugins:Enabled", "false");
         foreach (var (key, value) in settings) builder.UseSetting(key, value);
     }
 }

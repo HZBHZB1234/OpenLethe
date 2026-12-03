@@ -2,7 +2,7 @@ using System.Text.Json;
 
 namespace OpenLethe.Server;
 
-/// Typed access to the Account's opaque jsonb string columns, using the shared
+/// Typed access to the Account's opaque JSON string columns, using the shared
 /// wire serializer. Neutral cycle-2 defaults ("{}", "[]", "", null) read as absent.
 public static class AccountFields
 {

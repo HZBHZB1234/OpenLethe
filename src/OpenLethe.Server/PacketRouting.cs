@@ -49,7 +49,7 @@ public static class PacketRouting
             // Stateless endpoints discard their input, but a body that is unparseable
             // OR whose `parameters` don't fit TReq is still a 400, never a 500 with a
             // leaked stack trace - that is what axum's Json<T> extractor does, and it
-            // type-checks the target. JwtAuthMiddleware validated only the ENVELOPE, so
+            // type-checks the target. LocalUserMiddleware stashes only the ENVELOPE, so
             // its stash saves the re-tokenization here, not this type check. Routes it
             // exempts (/login/*) leave no stash and still read the stream.
             try

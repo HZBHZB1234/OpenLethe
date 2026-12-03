@@ -211,8 +211,8 @@ public class MdCommonDataTests
 }
 
 // The upload -> catalog -> handler path end to end.
-[Collection("postgres")]
-public class MdCommonDataEndpointTests(PostgresFixture db)
+[Collection("db")]
+public class MdCommonDataEndpointTests(SqliteFixture db)
 {
     private static object Body(string jwt, object p) => new
     {
@@ -224,7 +224,7 @@ public class MdCommonDataEndpointTests(PostgresFixture db)
     public async Task Upload_SkipsABadFile_AndTheGoodOneDrivesTheNextRun()
     {
         db.RequireDb();
-        await using var f = new DbWebAppFactory(db.ConnectionString);
+        await using var f = new DbWebAppFactory(db.DbPath);
         var name = $"common_{Guid.NewGuid():N}";
         string jwt;
         using (var scope = f.Services.CreateScope())

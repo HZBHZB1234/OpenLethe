@@ -10,8 +10,9 @@ namespace OpenLethe.Server.Handlers;
 
 /// Port of lethe-server/server/src/dashboard.rs - out-of-band account editing for a
 /// web frontend. Unlike every game route these carry the token in the request BODY
-/// (no userAuth envelope), which is why JwtAuthMiddleware exempts /dashboard and each
-/// handler authenticates itself.
+/// (no userAuth envelope). The token is OPTIONAL here: there is one local account and no
+/// authentication (see LocalUser). A token naming an account still selects it, so tests
+/// and any multi-account leftovers keep working; otherwise the local account is used.
 public static class DashboardEndpoints
 {
     public static IEndpointRouteBuilder MapDashboard(this IEndpointRouteBuilder app)
@@ -118,20 +119,17 @@ public static class DashboardEndpoints
             return Task.FromResult(Json(byId.Values.ToList()));
         }));
 
+        // Hands the browser-side token the game will use. Upstream minted a short-lived
+        // "ephemeral" token here and refused to mint one from another; with authentication
+        // gone there is nothing to refresh, so this is just the local account's token.
         app.MapPost("/dashboard/auth/token", (Delegate)(async (HttpContext ctx) =>
         {
-            var body = await ReadBodyAsync(ctx);
-            if (body is null) return Results.BadRequest();
-            if (!body.Value.TryGetProperty("token", out var t) || t.ValueKind != JsonValueKind.String)
-                return Results.Unauthorized();
-
             var jwt = ctx.RequestServices.GetRequiredService<JwtService>();
-            // An ephemeral token may not mint another one (Rust: same guard). No
-            // whitelist check - OpenLethe logins are username trust-on-first-use.
-            if (!jwt.TryVerify(t.GetString()!, out var sub, out var ephemeral) || ephemeral)
-                return Results.Unauthorized();
-
-            return Json(new TokenResponse { token = jwt.MintEphemeral(sub) });
+            var local = ctx.RequestServices.GetRequiredService<LocalUser>();
+            var account = await ctx.RequestServices.GetRequiredService<AccountStore>()
+                .GetOrCreateLocalAsync(local.Id);
+            if (account is null) return Results.StatusCode(StatusCodes.Status503ServiceUnavailable);
+            return Json(new TokenResponse { token = jwt.MintProfile(account.Username, local.Name, local.Avatar) });
         }));
 
         // Declared in dashboard.rs but served off the root router, unauthenticated.
@@ -189,26 +187,27 @@ public static class DashboardEndpoints
     /// Wraps a dashboard handler as a route delegate. The `Delegate` return type is
     /// load-bearing: a lambda typed Func&lt;HttpContext, Task&lt;IResult&gt;&gt; binds as a
     /// RequestDelegate and silently discards the result, sending an empty 200 (ASP0016).
-    /// Reads the body once, authenticates the `token` it carries, and hands the account
-    /// plus the body to the handler. 400 on an unparseable body, 401 on a bad token.
+    /// Reads the body once and hands the account plus the body to the handler. The body's
+    /// `token` is optional and only used as a hint for WHICH account: absent, unreadable or
+    /// naming an unknown account all fall back to the local account. 400 on a body that is
+    /// not JSON at all; never 401.
     private static Delegate Route(Func<Account, JsonElement, HttpContext, Task<IResult>> handler) =>
         async (HttpContext ctx) =>
         {
             var body = await ReadBodyAsync(ctx);
             if (body is null) return Results.BadRequest();
 
-            if (!body.Value.TryGetProperty("token", out var t) || t.ValueKind != JsonValueKind.String)
-                return Results.Unauthorized();
-            if (!ctx.RequestServices.GetRequiredService<JwtService>()
-                    .TryVerifyClaims(t.GetString()!, out var claims)
-                || claims.Captcha)
-            {
-                return Results.Unauthorized();
-            }
+            var store = ctx.RequestServices.GetRequiredService<AccountStore>();
+            var local = ctx.RequestServices.GetRequiredService<LocalUser>();
 
-            var account = await ctx.RequestServices.GetRequiredService<AccountStore>()
-                .FindByUsernameAsync(claims.Sub);
-            if (account is null) return Results.Unauthorized();
+            Account? account = null;
+            if (body.Value.TryGetProperty("token", out var t) && t.ValueKind == JsonValueKind.String
+                && JwtService.TryReadSubjectUnverified(t.GetString()!, out var sub))
+            {
+                account = await store.FindByUsernameAsync(sub);
+            }
+            account ??= await store.GetOrCreateLocalAsync(local.Id);
+            if (account is null) return Results.StatusCode(StatusCodes.Status503ServiceUnavailable);
 
             return await handler(account, body.Value, ctx);
         };

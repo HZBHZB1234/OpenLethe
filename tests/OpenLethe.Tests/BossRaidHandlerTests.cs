@@ -5,8 +5,8 @@ using Microsoft.Extensions.DependencyInjection;
 using OpenLethe.Data;
 using OpenLethe.Server.Auth;
 
-[Collection("postgres")]
-public class BossRaidHandlerTests(PostgresFixture db)
+[Collection("db")]
+public class BossRaidHandlerTests(SqliteFixture db)
 {
     private static object Body(string jwt, object p) => new
     {
@@ -27,7 +27,7 @@ public class BossRaidHandlerTests(PostgresFixture db)
     public async Task GetStates_FreshAccount_State0()
     {
         db.RequireDb();
-        await using var f = new DbWebAppFactory(db.ConnectionString);
+        await using var f = new DbWebAppFactory(db.DbPath);
         var (client, jwt) = await NewUserAsync(f);
 
         var resp = await client.PostAsJsonAsync("/api/GetBossRaidStates", Body(jwt, new { }));
@@ -44,7 +44,7 @@ public class BossRaidHandlerTests(PostgresFixture db)
     public async Task GetSaveInfo_FreshAccount_NullSave()
     {
         db.RequireDb();
-        await using var f = new DbWebAppFactory(db.ConnectionString);
+        await using var f = new DbWebAppFactory(db.DbPath);
         var (client, jwt) = await NewUserAsync(f);
 
         var resp = await client.PostAsJsonAsync("/api/GetBossRaidSaveInfo", Body(jwt, new { raidId = 10001 }));
@@ -58,7 +58,7 @@ public class BossRaidHandlerTests(PostgresFixture db)
     public async Task Enter_PersistsSave_ThenGetStatesReflectsState2()
     {
         db.RequireDb();
-        await using var f = new DbWebAppFactory(db.ConnectionString);
+        await using var f = new DbWebAppFactory(db.DbPath);
         var (client, jwt) = await NewUserAsync(f);
 
         var enter = await client.PostAsJsonAsync("/api/EnterBossRaid", Body(jwt, new { raidId = 10001, difficulty = 3 }));
@@ -81,7 +81,7 @@ public class BossRaidHandlerTests(PostgresFixture db)
     public async Task End_WithReset_ClearsSave()
     {
         db.RequireDb();
-        await using var f = new DbWebAppFactory(db.ConnectionString);
+        await using var f = new DbWebAppFactory(db.DbPath);
         var (client, jwt) = await NewUserAsync(f);
 
         await client.PostAsJsonAsync("/api/EnterBossRaid", Body(jwt, new { raidId = 10001, difficulty = 1 }));
@@ -98,7 +98,7 @@ public class BossRaidHandlerTests(PostgresFixture db)
     public async Task Exit_Win_FinishesRun_EndPaysOutAndClears()
     {
         db.RequireDb();
-        await using var f = new DbWebAppFactory(db.ConnectionString);
+        await using var f = new DbWebAppFactory(db.DbPath);
         var (client, jwt) = await NewUserAsync(f);
 
         await client.PostAsJsonAsync("/api/EnterBossRaid", Body(jwt, new { raidId = 10004, difficulty = 2 }));
@@ -151,7 +151,7 @@ public class BossRaidHandlerTests(PostgresFixture db)
     public async Task UsedTeams_StayBlocked_ForTheWholeRun()
     {
         db.RequireDb();
-        await using var f = new DbWebAppFactory(db.ConnectionString);
+        await using var f = new DbWebAppFactory(db.DbPath);
         var (client, jwt) = await NewUserAsync(f);
 
         await client.PostAsJsonAsync("/api/EnterBossRaid", Body(jwt, new { raidId = 10004, difficulty = 2 }));
@@ -174,7 +174,7 @@ public class BossRaidHandlerTests(PostgresFixture db)
     public async Task Run_EndsAfterMaxPartyCount()
     {
         db.RequireDb();
-        await using var f = new DbWebAppFactory(db.ConnectionString);
+        await using var f = new DbWebAppFactory(db.DbPath);
         var (client, jwt) = await NewUserAsync(f);
 
         await client.PostAsJsonAsync("/api/EnterBossRaid", Body(jwt, new { raidId = 10004, difficulty = 2 }));
@@ -197,7 +197,7 @@ public class BossRaidHandlerTests(PostgresFixture db)
     public async Task Durantes_SentOnEnter_AndSpentAcrossTries()
     {
         db.RequireDb();
-        await using var f = new DbWebAppFactory(db.ConnectionString);
+        await using var f = new DbWebAppFactory(db.DbPath);
         var (client, jwt) = await NewUserAsync(f);
 
         var enter = await client.PostAsJsonAsync("/api/EnterBossRaid", Body(jwt, new { raidId = 10004, difficulty = 2 }));
@@ -227,7 +227,7 @@ public class BossRaidHandlerTests(PostgresFixture db)
     public async Task Exit_Loss_AdvancesCurrentIdx()
     {
         db.RequireDb();
-        await using var f = new DbWebAppFactory(db.ConnectionString);
+        await using var f = new DbWebAppFactory(db.DbPath);
         var (client, jwt) = await NewUserAsync(f);
 
         await client.PostAsJsonAsync("/api/EnterBossRaid", Body(jwt, new { raidId = 10001, difficulty = 1 }));
@@ -240,7 +240,7 @@ public class BossRaidHandlerTests(PostgresFixture db)
     public async Task StartBattle_AfterEnter_ReturnsEnemyAndEgostocks()
     {
         db.RequireDb();
-        await using var f = new DbWebAppFactory(db.ConnectionString);
+        await using var f = new DbWebAppFactory(db.DbPath);
         var (client, jwt) = await NewUserAsync(f);
 
         await client.PostAsJsonAsync("/api/EnterBossRaid", Body(jwt, new { raidId = 10001, difficulty = 1 }));
@@ -260,7 +260,7 @@ public class BossRaidHandlerTests(PostgresFixture db)
     public async Task StartBattle_NoActiveSave_BadRequest()
     {
         db.RequireDb();
-        await using var f = new DbWebAppFactory(db.ConnectionString);
+        await using var f = new DbWebAppFactory(db.DbPath);
         var (client, jwt) = await NewUserAsync(f);
 
         var start = await client.PostAsJsonAsync("/api/StartBossRaidBattle", Body(jwt, new

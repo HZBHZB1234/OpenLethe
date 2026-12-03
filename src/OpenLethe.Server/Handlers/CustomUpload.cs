@@ -8,7 +8,7 @@ namespace OpenLethe.Server.Handlers;
 /// Port of lethe-server/server/src/custom/mod.rs - the mod-side upload routes.
 /// The client mod posts its custom MD theme floors and custom identities here and
 /// the server stores them on the account. Authenticated by the userAuth envelope
-/// like the game routes (Rust layers verify_jwt over custom_router), but the reply
+/// like the game routes, but the reply
 /// is a bare {"message": ...}, not a ResponsePacket.
 public static class CustomUploadEndpoints
 {

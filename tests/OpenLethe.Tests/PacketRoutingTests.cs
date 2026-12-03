@@ -8,8 +8,11 @@ public class PacketRoutingTests : IClassFixture<PacketRoutingTests.Factory>
 {
     public sealed class Factory : WebApplicationFactory<Program>
     {
-        protected override void ConfigureWebHost(Microsoft.AspNetCore.Hosting.IWebHostBuilder b) =>
+        protected override void ConfigureWebHost(Microsoft.AspNetCore.Hosting.IWebHostBuilder b)
+        {
+            TestHost.UseIsolatedDb(b);
             b.UseSetting("Auth:JwtSecret", "packet-routing-test-secret-packet-routing-test-secret");
+        }
     }
 
     private readonly Factory _factory;

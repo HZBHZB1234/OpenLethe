@@ -7,8 +7,11 @@ public class PathSanitizerTests : IClassFixture<PathSanitizerTests.Factory>
 {
     public sealed class Factory : WebApplicationFactory<Program>
     {
-        protected override void ConfigureWebHost(Microsoft.AspNetCore.Hosting.IWebHostBuilder b) =>
+        protected override void ConfigureWebHost(Microsoft.AspNetCore.Hosting.IWebHostBuilder b)
+        {
+            TestHost.UseIsolatedDb(b);
             b.UseSetting("Auth:JwtSecret", "path-sanitizer-test-secret-path-sanitizer-test-secret");
+        }
     }
 
     private readonly Factory _factory;

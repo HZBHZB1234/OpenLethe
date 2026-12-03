@@ -9,11 +9,11 @@ using OpenLethe.Server.MirrorDungeon.Data;
 
 namespace OpenLethe.Server.Handlers;
 
-/// The jsonb documents a scoped handler reads and writes. See ResolveAsync(ctx, columns).
+/// The JSON documents a scoped handler reads and writes. See ResolveAsync(ctx, columns).
 internal enum SaveColumn
 {
     Md, StoryMd, Railway, Story, Chapter, Chapter10Rpg,
-    BossRaid, Formations, Announcers, UserInfo, Egos, Personalities, CustomIdentities, CustomTheme,
+    BossRaid, Formations, Announcers, UserInfo, ItemList, Egos, Personalities, CustomIdentities, CustomTheme,
     CustomEgoGifts, CustomEgoGiftDropPools, CustomMdBattles, CustomMdCommonData,
 }
 
@@ -21,14 +21,13 @@ internal enum SaveColumn
 /// request parameters, and persist. Mirrors the pattern in LoadUserDataAll.
 internal static class HandlerContext
 {
-    /// Where JwtAuthMiddleware leaves the envelope's already-parsed `parameters`.
+    /// Where LocalUserMiddleware leaves the envelope's already-parsed `parameters`.
     internal const string ParamsItemKey = "packet.parameters";
 
     private const string ScopeItemKey = "account.scope";
 
-    /// Narrow SELECTs. `accounts` carries fifteen jsonb documents; most handlers read one
-    /// or two, so the unscoped ResolveAsync below makes Postgres detoast and ship the rest
-    /// on every packet - and a burst of those detoasts is what runs the DB VM out of memory.
+    /// Narrow SELECTs. `accounts` carries a dozen JSON documents; most handlers read one
+    /// or two, so the unscoped ResolveAsync below reads and ships the rest on every packet.
     private static readonly Dictionary<SaveColumn, string> ColumnNames = new()
     {
         [SaveColumn.Md] = nameof(Account.MdSaveInfo),
@@ -41,6 +40,7 @@ internal static class HandlerContext
         [SaveColumn.Formations] = nameof(Account.Formations),
         [SaveColumn.Announcers] = nameof(Account.Announcers),
         [SaveColumn.UserInfo] = nameof(Account.UserInfo),
+        [SaveColumn.ItemList] = nameof(Account.ItemList),
         [SaveColumn.Egos] = nameof(Account.Egos),
         [SaveColumn.Personalities] = nameof(Account.Personalities),
         [SaveColumn.CustomIdentities] = nameof(Account.CustomIdentities),
@@ -76,19 +76,21 @@ internal static class HandlerContext
     private static readonly PropertyInfo[] StringColumns = typeof(Account)
         .GetProperties().Where(p => p.PropertyType == typeof(string) && p.CanWrite).ToArray();
 
-    /// The account for the middleware-attached subject, or null (caller 401s).
+    /// The account for the middleware-attached subject, or the local account when that subject
+    /// names no row (a client token we never minted, or one minted before a rename). Null only
+    /// when the database has no account at all yet, which the startup path prevents.
     public static async Task<Account?> ResolveAsync(HttpContext ctx)
     {
-        if (ctx.Items["sub"] is not string sub) return null;
-        return await ctx.RequestServices.GetRequiredService<AccountStore>().FindByUsernameAsync(sub);
+        var store = ctx.RequestServices.GetRequiredService<AccountStore>();
+        if (ctx.Items["sub"] is string sub && await store.FindByUsernameAsync(sub) is { } account)
+            return account;
+        return await store.GetLocalAsync();
     }
 
-    /// True when the middleware-attached subject has an account. For routes that only
-    /// authenticate and never read the row.
+    /// True when the request has an account. For routes that only authenticate and never read
+    /// the row. Always true once the server is up: one local account always exists.
     public static Task<bool> ExistsAsync(HttpContext ctx) =>
-        ctx.Items["sub"] is string sub
-            ? ctx.RequestServices.GetRequiredService<AppDbContext>().Accounts.AnyAsync(a => a.Username == sub)
-            : Task.FromResult(false);
+        ctx.RequestServices.GetRequiredService<AppDbContext>().Accounts.AnyAsync();
 
     /// Same, but reads ONLY Id + the named columns. Every other property on the returned
     /// Account reads as null, NOT as the stored value, and SaveAsync throws on a write to
@@ -101,7 +103,7 @@ internal static class HandlerContext
     /// column reads as null.
     public static async Task<Account?> ResolveAsync(HttpContext ctx, params SaveColumn[] columns)
     {
-        if (ctx.Items["sub"] is not string sub) return null;
+        var sub = ctx.Items["sub"] as string;
 
         var names = columns.Select(c => ColumnNames[c]).Distinct().ToArray();
 
@@ -113,11 +115,15 @@ internal static class HandlerContext
         var selected = loadCatalog ? names.Append(nameof(Account.CustomMdRevision)).ToArray() : names;
 
         var db = ctx.RequestServices.GetRequiredService<AppDbContext>();
-        var account = await db.Accounts
-            .AsNoTracking()
-            .Where(a => a.Username == sub)
-            .Select(Projection(selected))
-            .SingleOrDefaultAsync();
+        var query = db.Accounts.AsNoTracking();
+        var projected = sub is null
+            ? query.OrderBy(a => a.CreatedAt).ThenBy(a => a.Id)
+            : query.Where(a => a.Username == sub);
+        var account = await projected.Select(Projection(selected)).FirstOrDefaultAsync();
+
+        // The token named no row (or there was no token): serve the single local account.
+        account ??= await query.OrderBy(a => a.CreatedAt).ThenBy(a => a.Id)
+            .Select(Projection(selected)).FirstOrDefaultAsync();
         if (account is null) return null;
 
         if (loadCatalog)
@@ -166,17 +172,21 @@ internal static class HandlerContext
     /// Deserialize the envelope and return its `parameters`.
     public static async Task<TReq?> ReadParamsAsync<TReq>(HttpContext ctx)
     {
-        // JwtAuthMiddleware already parsed this body to read the auth code and left the
-        // `parameters` subtree behind; re-reading the stream here would parse the same
-        // bytes a second time. Routes it exempts (/login, /auth, /dashboard, /misc) leave
-        // no stash, so those still parse for themselves. Undefined = no `parameters` key,
-        // which the handlers answer with a 400 of their own.
+        // LocalUserMiddleware already parsed this body and left the `parameters` subtree
+        // behind; re-reading the stream here would parse the same bytes a second time. It
+        // buffers and rewinds, so the fallback below still works for the routes it exempts.
+        // Undefined = no `parameters` key, which the handlers answer with a 400 of their own.
         if (ctx.Items[ParamsItemKey] is JsonElement stashed)
             return stashed.ValueKind == JsonValueKind.Undefined ? default : stashed.Deserialize<TReq>(global::PacketJson.Options);
 
-        var env = await JsonSerializer.DeserializeAsync<global::RequestPacket<TReq>>(
-            ctx.Request.Body, global::PacketJson.Options);
-        return env is null ? default : env.parameters;
+        try
+        {
+            var env = await JsonSerializer.DeserializeAsync<global::RequestPacket<TReq>>(
+                ctx.Request.Body, global::PacketJson.Options);
+            return env is null ? default : env.parameters;
+        }
+        catch (JsonException) { return default; }
+        catch (BadHttpRequestException) { return default; }
     }
 
     /// Persist mutations made to the tracked account (same request scope as AccountStore).

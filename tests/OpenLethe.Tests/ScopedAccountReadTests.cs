@@ -8,15 +8,15 @@ using Microsoft.Extensions.Logging;
 using OpenLethe.Data;
 using OpenLethe.Server.Auth;
 
-// HandlerContext.ResolveAsync(ctx, SaveColumn) reads Id + one jsonb column instead of
+// HandlerContext.ResolveAsync(ctx, SaveColumn) reads Id + one JSON column instead of
 // the whole fifteen-column row, which is what the MD/Railway packet storms pay for on
 // every request. Two things have to hold for that to be safe:
 //   - the SELECT really is narrow (otherwise the change bought nothing), and
 //   - saving through a scoped account leaves the fourteen unloaded columns alone.
 // The scope-to-handler pairings are pinned by the existing per-handler suites: get one
 // wrong and SaveAsync's guard throws, which turns their 200 assertions red.
-[Collection("postgres")]
-public class ScopedAccountReadTests(PostgresFixture db)
+[Collection("db")]
+public class ScopedAccountReadTests(SqliteFixture db)
 {
     // Captures the SQL EF emits so the narrowing can be asserted, not assumed. Read off
     // EF's command log rather than through an IInterceptor: AddDbContextPool builds its
@@ -29,6 +29,9 @@ public class ScopedAccountReadTests(PostgresFixture db)
         protected override void ConfigureWebHost(Microsoft.AspNetCore.Hosting.IWebHostBuilder builder)
         {
             base.ConfigureWebHost(builder);
+            // appsettings.json keeps EF's command log at Warning (a local server logs no SQL);
+            // this suite reads it, so turn that one category back on.
+            builder.UseSetting("Logging:LogLevel:Microsoft.EntityFrameworkCore.Database.Command", "Information");
             builder.ConfigureServices(s => s.AddSingleton<ILoggerProvider>(new Sink(Sql)));
         }
 
@@ -52,14 +55,20 @@ public class ScopedAccountReadTests(PostgresFixture db)
 
     private async Task<(SqlCapturingFactory Factory, HttpClient Client, string Name, string Jwt)> BootAsync(string prefix)
     {
-        var f = new SqlCapturingFactory(db.ConnectionString);
+        var f = new SqlCapturingFactory(db.DbPath);
+        // CreateClient() is what starts the host, and startup seeds the local account - that SQL
+        // belongs to the fixture, not to the request under test. Start first, then clear.
+        var client = f.CreateClient();
+
         var name = $"{prefix}_{Guid.NewGuid():N}";
-        using var scope = f.Services.CreateScope();
-        await new AccountStore(scope.ServiceProvider.GetRequiredService<AppDbContext>())
-            .GetOrCreateByUsernameAsync(name);
-        var jwt = scope.ServiceProvider.GetRequiredService<JwtService>().Mint(name);
-        lock (f.Sql) f.Sql.Clear();   // drop the setup's own queries; only the request matters
-        return (f, f.CreateClient(), name, jwt);
+        using (var scope = f.Services.CreateScope())
+        {
+            await new AccountStore(scope.ServiceProvider.GetRequiredService<AppDbContext>())
+                .GetOrCreateByUsernameAsync(name);
+            var jwt = scope.ServiceProvider.GetRequiredService<JwtService>().Mint(name);
+            lock (f.Sql) f.Sql.Clear();   // drop the setup's own queries; only the request matters
+            return (f, client, name, jwt);
+        }
     }
 
     private static object Body(string jwt, object parameters) =>
@@ -76,10 +85,10 @@ public class ScopedAccountReadTests(PostgresFixture db)
             Body(jwt, new { dungeonid = 7, idx = 0 }));
         Assert.Equal(HttpStatusCode.OK, resp.StatusCode);
 
-        var select = Assert.Single(f.Sql, s => s.Contains("FROM accounts", StringComparison.Ordinal));
+        var select = Assert.Single(f.Sql, s => s.Contains("FROM \"accounts\"", StringComparison.Ordinal));
         Assert.Contains("\"MdSaveInfo\"", select);
         // The fourteen columns this handler never reads must not be in the projection -
-        // they are jsonb documents Postgres would detoast and ship for nothing.
+        // they are documents no handler on this route reads, and the client would ship for nothing.
         Assert.DoesNotContain("\"StoryMdSaveInfo\"", select);
         Assert.DoesNotContain("\"RailwaySaveInfo\"", select);
         Assert.DoesNotContain("\"Personalities\"", select);

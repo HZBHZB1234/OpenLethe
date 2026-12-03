@@ -1,19 +1,31 @@
 <Project Sdk="Microsoft.NET.Sdk.Web">
 
-  <ItemGroup>
-    <ProjectReference Include="..\OpenLethe.Packets\OpenLethe.Packets.csproj" />
-    <ProjectReference Include="..\OpenLethe.Data\OpenLethe.Data.csproj" />
-    <ProjectReference Include="..\OpenLethe.Resources\OpenLethe.Resources.csproj" />
-  </ItemGroup>
-
-  <ItemGroup>
-    <PackageReference Include="DotNetEnv" Version="3.2.0" />
-  </ItemGroup>
-
   <PropertyGroup>
     <TargetFramework>net9.0</TargetFramework>
     <Nullable>enable</Nullable>
     <ImplicitUsings>enable</ImplicitUsings>
+    <!-- The static-data extractor lives in the sibling repo's core/UnityData project. It is
+         referenced only when it exists AND UseUnityData is not false, so this solution keeps
+         building while that project is absent or mid-refactor: -p:UseUnityData=false. Without
+         the reference the server compiles in NullStaticDataExtractor and logs that it cannot
+         extract (see Extraction/IStaticDataExtractor.cs). -->
+    <UseUnityData Condition="'$(UseUnityData)' == ''">true</UseUnityData>
+    <UnityDataProject>$(MSBuildThisFileDirectory)..\..\..\core\UnityData\LimbusPrivate.UnityData.csproj</UnityDataProject>
+  </PropertyGroup>
+
+  <ItemGroup>
+    <ProjectReference Include="..\OpenLethe.Packets\OpenLethe.Packets.csproj" />
+    <ProjectReference Include="..\OpenLethe.Data\OpenLethe.Data.csproj" />
+    <ProjectReference Include="..\OpenLethe.Resources\OpenLethe.Resources.csproj" />
+    <ProjectReference Include="..\OpenLethe.PluginHost\OpenLethe.PluginHost.csproj" />
+  </ItemGroup>
+
+  <ItemGroup Condition="'$(UseUnityData)' != 'false' And Exists('$(UnityDataProject)')">
+    <ProjectReference Include="$(UnityDataProject)" />
+  </ItemGroup>
+
+  <PropertyGroup Condition="'$(UseUnityData)' != 'false' And Exists('$(UnityDataProject)')">
+    <DefineConstants>$(DefineConstants);UNITYDATA_EXTRACTOR</DefineConstants>
   </PropertyGroup>
 
 </Project>

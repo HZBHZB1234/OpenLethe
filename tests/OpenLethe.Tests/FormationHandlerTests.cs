@@ -5,8 +5,8 @@ using OpenLethe.Data;
 using OpenLethe.Server;
 using OpenLethe.Server.Auth;
 
-[Collection("postgres")]
-public class FormationHandlerTests(PostgresFixture db)
+[Collection("db")]
+public class FormationHandlerTests(SqliteFixture db)
 {
     private static object Body(string jwt, object p) => new
     {
@@ -18,7 +18,7 @@ public class FormationHandlerTests(PostgresFixture db)
     public async Task UpdateFormation_PersistsMergedById()
     {
         db.RequireDb();
-        await using var f = new DbWebAppFactory(db.ConnectionString);
+        await using var f = new DbWebAppFactory(db.DbPath);
         var name = $"form_{Guid.NewGuid():N}";
         string jwt;
         using (var scope = f.Services.CreateScope())

@@ -5,14 +5,14 @@ using Microsoft.Extensions.DependencyInjection;
 using OpenLethe.Data;
 using OpenLethe.Server.Auth;
 
-[Collection("postgres")]
-public class DungeonSaveInfoHandlerTests(PostgresFixture db)
+[Collection("db")]
+public class DungeonSaveInfoHandlerTests(SqliteFixture db)
 {
     [SkippableFact]
     public async Task GetDungeonSaveInfoAll_FreshAccount_ReturnsSentinelBlob()
     {
         db.RequireDb();
-        await using var f = new DbWebAppFactory(db.ConnectionString);
+        await using var f = new DbWebAppFactory(db.DbPath);
         var name = $"dsi_{Guid.NewGuid():N}";
         string jwt;
         using (var scope = f.Services.CreateScope())

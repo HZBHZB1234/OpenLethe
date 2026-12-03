@@ -3,7 +3,6 @@ using System.Text;
 using System.Text.Json;
 using System.Text.RegularExpressions;
 using Microsoft.Extensions.Caching.Memory;
-using OpenLethe.Server.Auth;
 
 namespace OpenLethe.Server.Locale;
 
@@ -12,11 +11,11 @@ namespace OpenLethe.Server.Locale;
 /// skill/locale pairs as few-shot examples.
 ///
 /// Three routes: /misc/locale runs it inline, /misc/locale/submit queues it and
-/// /misc/locale/result/{id} collects the answer. Both entry points require the
-/// abuse_exemption captcha cookie and are rate limited per user.
+/// /misc/locale/result/{id} collects the answer. Upstream gated these on a Turnstile
+/// captcha cookie and a per-user rate limit; on a loopback single-player server there is
+/// nobody to gate, so they run unauthenticated and unlimited (as every /misc route is).
 public static partial class LocaleEndpoints
 {
-    private static readonly TimeSpan RateLimit = TimeSpan.FromSeconds(5);
     private static readonly TimeSpan JobTtl = TimeSpan.FromHours(1);
     private static readonly TimeSpan ModularDocTtl = TimeSpan.FromMinutes(5);
 
@@ -24,10 +23,9 @@ public static partial class LocaleEndpoints
     {
         app.MapPost("/misc/locale", async (
             HttpContext ctx, IConfiguration cfg, IHttpClientFactory http, IMemoryCache cache,
-            JwtService jwt, CancellationToken ct) =>
+            CancellationToken ct) =>
         {
             if (await ReadSkillAsync(ctx, ct) is not { } skill) return Results.BadRequest();
-            if (Gate(ctx, cache, jwt) is { } rejection) return rejection;
 
             try
             {
@@ -41,10 +39,9 @@ public static partial class LocaleEndpoints
 
         app.MapPost("/misc/locale/submit", async (
             HttpContext ctx, IConfiguration cfg, IHttpClientFactory http, IMemoryCache cache,
-            JwtService jwt, CancellationToken ct) =>
+            CancellationToken ct) =>
         {
             if (await ReadSkillAsync(ctx, ct) is not { } skill) return Results.BadRequest();
-            if (Gate(ctx, cache, jwt) is { } rejection) return rejection;
 
             var jobId = Guid.NewGuid().ToString();
             var key = JobKey(jobId);
@@ -86,29 +83,6 @@ public static partial class LocaleEndpoints
                 : Results.Json(new { error = "Job not found or expired" }, statusCode: 404));
 
         return app;
-    }
-
-    /// Captcha cookie plus a one-request-per-5s budget. Returns null to proceed.
-    private static IResult? Gate(HttpContext ctx, IMemoryCache cache, JwtService jwt)
-    {
-        var cookie = ctx.Request.Cookies["abuse_exemption"];
-        if (cookie is null || !jwt.TryVerifyClaims(cookie, out var claims) || !claims.Captcha)
-        {
-            return Results.Json(
-                new { error = "Captcha validation failed. Please complete the CAPTCHA to proceed." },
-                statusCode: 422);
-        }
-
-        var key = "locale-rate:" + claims.Sub;
-        if (cache.TryGetValue(key, out _))
-        {
-            return Results.Json(
-                new { error = "Rate limit exceeded. Please wait before making another request." },
-                statusCode: 429);
-        }
-
-        cache.Set(key, true, RateLimit);
-        return null;
     }
 
     private static string JobKey(string id) => "locale-job:" + id;

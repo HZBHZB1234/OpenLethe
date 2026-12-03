@@ -3,71 +3,58 @@ using System.Net.Http.Json;
 using System.Text.Json;
 using Microsoft.AspNetCore.Hosting;
 using Microsoft.AspNetCore.Mvc.Testing;
-using OpenLethe.Server.Auth;
 using OpenLethe.Server.Locale;
 
-// /misc/locale calls out to an OpenAI-compatible endpoint, so these cover the
-// parts that answer without one: the captcha gate, the rate limiter, job lookup,
-// and the two parsers between the model and us.
+// /misc/locale calls out to an OpenAI-compatible endpoint, so these cover the parts that answer
+// without one: the job store and the two parsers between the model and us. Upstream gated the
+// routes on a Turnstile captcha cookie plus a per-user rate limit; both are gone with the
+// public deployment, so the only rejections left are the caller's own bad body.
 public class LocaleEndpointTests : IClassFixture<LocaleEndpointTests.Factory>
 {
     public const string Secret = "locale-test-secret-locale-test-secret-locale!";
 
     public sealed class Factory : WebApplicationFactory<Program>
     {
-        protected override void ConfigureWebHost(IWebHostBuilder b) =>
+        protected override void ConfigureWebHost(IWebHostBuilder b)
+        {
+            TestHost.UseIsolatedDb(b);
             b.UseSetting("Auth:JwtSecret", Secret);
+        }
     }
 
     private readonly Factory _f;
     public LocaleEndpointTests(Factory f) => _f = f;
 
-    private static string CaptchaCookie(string sub) =>
-        "abuse_exemption=" + new JwtService(Secret, TimeSpan.FromHours(1)).MintCaptcha(sub);
-
-    private static HttpRequestMessage Post(string url, string? cookie)
+    private static HttpRequestMessage Post(string url)
     {
-        var req = new HttpRequestMessage(HttpMethod.Post, url)
+        return new HttpRequestMessage(HttpMethod.Post, url)
         {
             Content = JsonContent.Create(new { id = 1, skillData = Array.Empty<object>() }),
         };
-        if (cookie is not null) req.Headers.Add("Cookie", cookie);
-        return req;
     }
 
+    // No captcha, no cookie: the route runs and fails only at the (unconfigured) model call.
     [Fact]
-    public async Task Locale_WithoutCaptchaCookie_Is422()
+    public async Task Locale_WithoutAnyCookie_ReachesTheHandler()
     {
-        var resp = await _f.CreateClient().SendAsync(Post("/misc/locale", null));
+        var resp = await _f.CreateClient().SendAsync(Post("/misc/locale"));
 
-        Assert.Equal(HttpStatusCode.UnprocessableEntity, resp.StatusCode);
+        // No OPENAI_API_KEY in the test environment -> the translation step reports the error.
+        Assert.Equal(HttpStatusCode.BadGateway, resp.StatusCode);
+        Assert.Contains("OPENAI_API_KEY", await resp.Content.ReadAsStringAsync());
     }
 
-    // A plain login token is not a captcha token - the flag has to be set.
+    // Nothing limits how often it may be called either.
     [Fact]
-    public async Task Locale_WithNonCaptchaToken_Is422()
-    {
-        var cookie = "abuse_exemption="
-            + new JwtService(Secret, TimeSpan.FromHours(1)).Mint("someone");
-
-        var resp = await _f.CreateClient().SendAsync(Post("/misc/locale", cookie));
-
-        Assert.Equal(HttpStatusCode.UnprocessableEntity, resp.StatusCode);
-    }
-
-    [Fact]
-    public async Task Locale_SecondRequestWithinTheWindow_Is429()
+    public async Task Locale_IsNotRateLimited()
     {
         var client = _f.CreateClient();
-        var cookie = CaptchaCookie($"rate_{Guid.NewGuid():N}");
 
-        // First call passes the gate; it then fails at the API call (no key
-        // configured), which is fine - what matters is that it consumed the budget.
-        var first = await client.SendAsync(Post("/misc/locale", cookie));
-        Assert.NotEqual(HttpStatusCode.TooManyRequests, first.StatusCode);
-
-        var second = await client.SendAsync(Post("/misc/locale", cookie));
-        Assert.Equal(HttpStatusCode.TooManyRequests, second.StatusCode);
+        for (var i = 0; i < 5; i++)
+        {
+            var resp = await client.SendAsync(Post("/misc/locale"));
+            Assert.NotEqual(HttpStatusCode.TooManyRequests, resp.StatusCode);
+        }
     }
 
     [Fact]
@@ -75,7 +62,7 @@ public class LocaleEndpointTests : IClassFixture<LocaleEndpointTests.Factory>
     {
         var client = _f.CreateClient();
 
-        var submit = await client.SendAsync(Post("/misc/locale/submit", CaptchaCookie($"job_{Guid.NewGuid():N}")));
+        var submit = await client.SendAsync(Post("/misc/locale/submit"));
         Assert.Equal(HttpStatusCode.OK, submit.StatusCode);
 
         using var doc = JsonDocument.Parse(await submit.Content.ReadAsStringAsync());
@@ -87,29 +74,23 @@ public class LocaleEndpointTests : IClassFixture<LocaleEndpointTests.Factory>
 
         using var got = JsonDocument.Parse(await result.Content.ReadAsStringAsync());
         Assert.Equal(jobId, got.RootElement.GetProperty("jobId").GetString());
-        // No OPENAI_API_KEY here, so the job is pending/processing or already failed -
-        // never completed. Status must serialize as one of the camelCase names.
+        // No OPENAI_API_KEY here, so the job is pending/processing or already failed - never
+        // completed. Status must serialize as one of the camelCase names.
         Assert.Contains(got.RootElement.GetProperty("status").GetString(),
             new[] { "pending", "processing", "failed" });
     }
 
-    // A bad body is the caller's fault: 400, and it must not burn the rate-limit
-    // budget on the way out.
+    // A bad body is the caller's fault: 400, and the route stays usable afterwards.
     [Fact]
-    public async Task Locale_MalformedBody_Is400_AndKeepsTheBudget()
+    public async Task Locale_MalformedBody_Is400()
     {
         var client = _f.CreateClient();
-        var cookie = CaptchaCookie($"malformed_{Guid.NewGuid():N}");
 
         var bad = new HttpRequestMessage(HttpMethod.Post, "/misc/locale")
         {
             Content = new StringContent("{not json", System.Text.Encoding.UTF8, "application/json"),
         };
-        bad.Headers.Add("Cookie", cookie);
         Assert.Equal(HttpStatusCode.BadRequest, (await client.SendAsync(bad)).StatusCode);
-
-        var good = await client.SendAsync(Post("/misc/locale", cookie));
-        Assert.NotEqual(HttpStatusCode.TooManyRequests, good.StatusCode);
     }
 
     [Fact]

@@ -15,6 +15,8 @@ Project("{FAE04EC0-301F-11D3-BF4B-00C04F79EFBC}") = "OpenLethe.Data", "src\OpenL
 EndProject
 Project("{FAE04EC0-301F-11D3-BF4B-00C04F79EFBC}") = "OpenLethe.Resources", "src\OpenLethe.Resources\OpenLethe.Resources.csproj", "{2A6DCF1E-4746-45EB-9E20-8D8E3B2AB06D}"
 EndProject
+Project("{FAE04EC0-301F-11D3-BF4B-00C04F79EFBC}") = "OpenLethe.PluginHost", "src\OpenLethe.PluginHost\OpenLethe.PluginHost.csproj", "{99C8059C-2AD7-400E-B89A-B4719A6FF05A}"
+EndProject
 Global
 	GlobalSection(SolutionConfigurationPlatforms) = preSolution
 		Debug|Any CPU = Debug|Any CPU
@@ -85,6 +87,18 @@ Global
 		{2A6DCF1E-4746-45EB-9E20-8D8E3B2AB06D}.Release|x64.Build.0 = Release|Any CPU
 		{2A6DCF1E-4746-45EB-9E20-8D8E3B2AB06D}.Release|x86.ActiveCfg = Release|Any CPU
 		{2A6DCF1E-4746-45EB-9E20-8D8E3B2AB06D}.Release|x86.Build.0 = Release|Any CPU
+		{99C8059C-2AD7-400E-B89A-B4719A6FF05A}.Debug|Any CPU.ActiveCfg = Debug|Any CPU
+		{99C8059C-2AD7-400E-B89A-B4719A6FF05A}.Debug|Any CPU.Build.0 = Debug|Any CPU
+		{99C8059C-2AD7-400E-B89A-B4719A6FF05A}.Debug|x64.ActiveCfg = Debug|Any CPU
+		{99C8059C-2AD7-400E-B89A-B4719A6FF05A}.Debug|x64.Build.0 = Debug|Any CPU
+		{99C8059C-2AD7-400E-B89A-B4719A6FF05A}.Debug|x86.ActiveCfg = Debug|Any CPU
+		{99C8059C-2AD7-400E-B89A-B4719A6FF05A}.Debug|x86.Build.0 = Debug|Any CPU
+		{99C8059C-2AD7-400E-B89A-B4719A6FF05A}.Release|Any CPU.ActiveCfg = Release|Any CPU
+		{99C8059C-2AD7-400E-B89A-B4719A6FF05A}.Release|Any CPU.Build.0 = Release|Any CPU
+		{99C8059C-2AD7-400E-B89A-B4719A6FF05A}.Release|x64.ActiveCfg = Release|Any CPU
+		{99C8059C-2AD7-400E-B89A-B4719A6FF05A}.Release|x64.Build.0 = Release|Any CPU
+		{99C8059C-2AD7-400E-B89A-B4719A6FF05A}.Release|x86.ActiveCfg = Release|Any CPU
+		{99C8059C-2AD7-400E-B89A-B4719A6FF05A}.Release|x86.Build.0 = Release|Any CPU
 	EndGlobalSection
 	GlobalSection(SolutionProperties) = preSolution
 		HideSolutionNode = FALSE
@@ -95,5 +109,6 @@ Global
 		{7AE82219-99DF-4F50-9398-4BC041ABC959} = {827E0CD3-B72D-47B6-A68D-7590B98EB39B}
 		{AF686FE9-CB1E-4B46-A9FC-2899C6E56851} = {827E0CD3-B72D-47B6-A68D-7590B98EB39B}
 		{2A6DCF1E-4746-45EB-9E20-8D8E3B2AB06D} = {827E0CD3-B72D-47B6-A68D-7590B98EB39B}
+		{99C8059C-2AD7-400E-B89A-B4719A6FF05A} = {827E0CD3-B72D-47B6-A68D-7590B98EB39B}
 	EndGlobalSection
 EndGlobal

@@ -7,8 +7,8 @@ using OpenLethe.Server.Auth;
 
 // The per-account MdCatalog cache, keyed on Account.CustomMdRevision: an MD request reads the
 // stamp, never the upload documents, and a changed upload is never served stale.
-[Collection("postgres")]
-public class MdCatalogCacheTests(PostgresFixture db)
+[Collection("db")]
+public class MdCatalogCacheTests(SqliteFixture db)
 {
     private static object Body(string jwt, object p) => new
     {
@@ -49,7 +49,7 @@ public class MdCatalogCacheTests(PostgresFixture db)
     public async Task Revision_IsZeroUntilAnUpload_AndOnlyMovesWhenTheContentChanges()
     {
         db.RequireDb();
-        await using var f = new DbWebAppFactory(db.ConnectionString);
+        await using var f = new DbWebAppFactory(db.DbPath);
         var (jwt, name) = await NewAccountAsync(f);
         var client = f.CreateClient();
 
@@ -75,7 +75,7 @@ public class MdCatalogCacheTests(PostgresFixture db)
     public async Task ChangedUpload_IsNotServedFromTheCache()
     {
         db.RequireDb();
-        await using var f = new DbWebAppFactory(db.ConnectionString);
+        await using var f = new DbWebAppFactory(db.DbPath);
         var (jwt, _) = await NewAccountAsync(f);
         var client = f.CreateClient();
 
@@ -93,7 +93,7 @@ public class MdCatalogCacheTests(PostgresFixture db)
     public async Task AccountWithoutUploads_GetsTheStaticTablesOnly()
     {
         db.RequireDb();
-        await using var f = new DbWebAppFactory(db.ConnectionString);
+        await using var f = new DbWebAppFactory(db.DbPath);
         var (jwt, _) = await NewAccountAsync(f);
         var client = f.CreateClient();
 

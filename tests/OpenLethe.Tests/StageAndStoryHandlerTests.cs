@@ -7,8 +7,8 @@ using OpenLethe.Server;
 using OpenLethe.Server.Auth;
 using OpenLethe.Server.Wire;
 
-[Collection("postgres")]
-public class StageAndStoryHandlerTests(PostgresFixture db)
+[Collection("db")]
+public class StageAndStoryHandlerTests(SqliteFixture db)
 {
     private static object Body(string jwt, object p) => new
     {
@@ -37,7 +37,7 @@ public class StageAndStoryHandlerTests(PostgresFixture db)
     public async Task ExitStageBattle_Win_RegistersNode_AndReturnsUpdated()
     {
         db.RequireDb();
-        await using var f = new DbWebAppFactory(db.ConnectionString);
+        await using var f = new DbWebAppFactory(db.DbPath);
         var (name, jwt) = await SeedAsync(f, 100);
         var client = f.CreateClient();
 
@@ -65,7 +65,7 @@ public class StageAndStoryHandlerTests(PostgresFixture db)
     public async Task ExitStageBattle_NoWin_DoesNotRegister()
     {
         db.RequireDb();
-        await using var f = new DbWebAppFactory(db.ConnectionString);
+        await using var f = new DbWebAppFactory(db.DbPath);
         var (name, jwt) = await SeedAsync(f, 100);
         var client = f.CreateClient();
 
@@ -87,7 +87,7 @@ public class StageAndStoryHandlerTests(PostgresFixture db)
     public async Task ExitStory_RegistersNode_AndReturnsUpdated()
     {
         db.RequireDb();
-        await using var f = new DbWebAppFactory(db.ConnectionString);
+        await using var f = new DbWebAppFactory(db.DbPath);
         var (name, jwt) = await SeedAsync(f, 200);
         var client = f.CreateClient();
 

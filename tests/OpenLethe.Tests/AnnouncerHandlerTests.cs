@@ -5,14 +5,14 @@ using OpenLethe.Data;
 using OpenLethe.Server;
 using OpenLethe.Server.Auth;
 
-[Collection("postgres")]
-public class AnnouncerHandlerTests(PostgresFixture db)
+[Collection("db")]
+public class AnnouncerHandlerTests(SqliteFixture db)
 {
     [SkippableFact]
     public async Task UpdateAnnouncerPreset_PersistsIds()
     {
         db.RequireDb();
-        await using var f = new DbWebAppFactory(db.ConnectionString);
+        await using var f = new DbWebAppFactory(db.DbPath);
         var name = $"ann_{Guid.NewGuid():N}";
         string jwt;
         using (var scope = f.Services.CreateScope())

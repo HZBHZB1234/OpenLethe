@@ -50,8 +50,9 @@ public static class LoadUserDataAllEndpoint
             // Everything below except the run saves and uploaded MD themes, which are the
             // big documents and are read by their own routes.
             var account = await HandlerContext.ResolveAsync(ctx,
-                SaveColumn.Egos, SaveColumn.Chapter, SaveColumn.UserInfo, SaveColumn.Announcers,
-                SaveColumn.Formations, SaveColumn.Personalities, SaveColumn.CustomIdentities, SaveColumn.BossRaid);
+                SaveColumn.Egos, SaveColumn.Chapter, SaveColumn.UserInfo, SaveColumn.ItemList,
+                SaveColumn.Announcers, SaveColumn.Formations, SaveColumn.Personalities,
+                SaveColumn.CustomIdentities, SaveColumn.BossRaid);
             if (account is null) return Results.Unauthorized();
 
             var dirty = false;
@@ -104,11 +105,15 @@ public static class LoadUserDataAllEndpoint
                 egoList = egos,
                 formationList = formations,
                 lobbyCG = new LobbyCg { characterId = 1, lobbycgdetails = new(), isShowProfile = true },
-                itemList = new List<AcquiredFromLostGlobalPieces>
-                {
-                    new() { item_id = 11, num = 99999 }, // Enkap modules
-                    new() { item_id = 2, num = 1300 },   // Lunacy
-                },
+                // Owned currencies / cosmetic resources. The stored column (edited from
+                // /admin) wins; a fresh account gets the shipped default amounts.
+                itemList = (AccountFields.Get<List<AcquiredFromLostGlobalPieces>>(account.ItemList) is { Count: > 0 } stored
+                    ? stored
+                    : new List<AcquiredFromLostGlobalPieces>
+                    {
+                        new() { item_id = 11, num = 99999 }, // Enkap modules
+                        new() { item_id = 2, num = 1300 },   // Lunacy
+                    }),
                 battlePass = new BattlePass { is_limbus = true, today_rand_value = 12, limbus_apply_level = 4 },
                 mainChapterStateList = chapterState,
                 mailList = new List<InitializedMail>

@@ -7,8 +7,8 @@ using OpenLethe.Server;
 using OpenLethe.Server.Auth;
 using OpenLethe.Server.Wire;
 
-[Collection("postgres")]
-public class MirrorDungeonEventsHandlerTests(PostgresFixture db)
+[Collection("db")]
+public class MirrorDungeonEventsHandlerTests(SqliteFixture db)
 {
     private static object Body(string jwt, object p) => new { userAuth = new { authCode = jwt }, parameters = p };
 
@@ -41,7 +41,7 @@ public class MirrorDungeonEventsHandlerTests(PostgresFixture db)
     public async Task UpdateMapNode_NodeEidPath_ResolvesEventViaDungeonMapNode()
     {
         db.RequireDb();
-        await using var f = new DbWebAppFactory(db.ConnectionString);
+        await using var f = new DbWebAppFactory(db.DbPath);
         var (jwt, name) = await NewAccount(f);
         var client = f.CreateClient();
         await client.PostAsJsonAsync("/api/EnterMirrorDungeon", Body(jwt, new { dungeonid = 4, idx = 0 }));
@@ -83,7 +83,7 @@ public class MirrorDungeonEventsHandlerTests(PostgresFixture db)
     public async Task UpdateMapNode_PceNeiPath_ResolvesEventViaPreviousChoice()
     {
         db.RequireDb();
-        await using var f = new DbWebAppFactory(db.ConnectionString);
+        await using var f = new DbWebAppFactory(db.DbPath);
         var (jwt, name) = await NewAccount(f);
         var client = f.CreateClient();
         await client.PostAsJsonAsync("/api/EnterMirrorDungeon", Body(jwt, new { dungeonid = 4, idx = 0 }));
@@ -120,7 +120,7 @@ public class MirrorDungeonEventsHandlerTests(PostgresFixture db)
     public async Task UpdateMapNode_GrantsHiddenGift_RecomputesEgmlosIntoMlos()
     {
         db.RequireDb();
-        await using var f = new DbWebAppFactory(db.ConnectionString);
+        await using var f = new DbWebAppFactory(db.DbPath);
         var (jwt, name) = await NewAccount(f);
         var client = f.CreateClient();
         await client.PostAsJsonAsync("/api/EnterMirrorDungeon", Body(jwt, new { dungeonid = 4, idx = 0 }));
@@ -156,7 +156,7 @@ public class MirrorDungeonEventsHandlerTests(PostgresFixture db)
     public async Task UpdateMapNode_NoSave_Returns500()
     {
         db.RequireDb();
-        await using var f = new DbWebAppFactory(db.ConnectionString);
+        await using var f = new DbWebAppFactory(db.DbPath);
         var (jwt, _) = await NewAccount(f);
         var client = f.CreateClient();
 
@@ -174,7 +174,7 @@ public class MirrorDungeonEventsHandlerTests(PostgresFixture db)
     public async Task UpdateMapNode_EidUnresolvable_Returns500()
     {
         db.RequireDb();
-        await using var f = new DbWebAppFactory(db.ConnectionString);
+        await using var f = new DbWebAppFactory(db.DbPath);
         var (jwt, name) = await NewAccount(f);
         var client = f.CreateClient();
         await client.PostAsJsonAsync("/api/EnterMirrorDungeon", Body(jwt, new { dungeonid = 4, idx = 0 }));

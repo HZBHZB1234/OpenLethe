@@ -6,83 +6,57 @@ using System.Text.Json.Serialization;
 
 namespace OpenLethe.Server.Auth;
 
-/// Minimal HS256 JWT. The game client never verifies this token (it is checked
-/// server-side only), so a hand-rolled HMAC is sufficient and pulls in no
-/// dependency. Header is the constant {"alg":"HS256","typ":"JWT"}.
-public sealed class JwtService(string secret, TimeSpan lifetime)
+/// Minimal HS256 JWT minting.
+///
+/// The game client never verifies this token - it only echoes it back in userAuth.authCode -
+/// and this server no longer verifies it either (single-player, loopback-only, no auth). The
+/// token therefore only has to LOOK like the one the client plugin expects: three dot-separated
+/// base64url segments with the envelope's claims (sub/name/avatar) and a very long expiry.
+///
+/// Minting is all this class does: signature validation, expiry checks, captcha and ephemeral
+/// tokens are gone with the multi-user deployment they existed for.
+public sealed class JwtService(string secret)
 {
     private static readonly byte[] HeaderBytes =
         Encoding.UTF8.GetBytes("""{"alg":"HS256","typ":"JWT"}""");
 
+    /// Year 2100: long enough that a locally stored token never needs refreshing, short enough
+    /// to stay a valid 32-bit-ish exp. Nothing checks it anyway.
+    private static readonly long FarFuture =
+        new DateTimeOffset(2100, 1, 1, 0, 0, 0, TimeSpan.Zero).ToUnixTimeSeconds();
+
     private readonly byte[] _key = Encoding.UTF8.GetBytes(secret);
 
-    public string Mint(string sub) => Mint(new PayloadDto { sub = sub }, lifetime);
+    public string Mint(string sub) => Mint(sub, "", "");
 
-    /// Short-lived token for the dashboard (Rust create_ephemeral_jwt). Carries
-    /// eph=true so it cannot be used to mint another one.
-    public string MintEphemeral(string sub) =>
-        Mint(new PayloadDto { sub = sub, eph = true }, TimeSpan.FromHours(36));
+    /// The login token: carries the fixed local account's display name and avatar so the
+    /// launcher/frontend needs no second round-trip.
+    public string MintProfile(string sub, string name, string avatar) => Mint(sub, name, avatar);
 
-    /// Rust create_jwt_with_profile: the Discord login token, carrying display
-    /// name and avatar hash so the frontend needs no second Discord round-trip.
-    public string MintProfile(string sub, string name, string avatar) =>
-        Mint(new PayloadDto { sub = sub, name = name, avatar = avatar }, lifetime);
-
-    /// Rust create_captcha_jwt: 30-minute abuse_exemption cookie proving the
-    /// holder passed Turnstile. Only /misc/locale* reads it.
-    public string MintCaptcha(string sub) =>
-        Mint(new PayloadDto { sub = sub, captcha = true }, TimeSpan.FromMinutes(30));
-
-    private string Mint(PayloadDto dto, TimeSpan ttl)
+    private string Mint(string sub, string name, string avatar)
     {
-        dto.exp = DateTimeOffset.UtcNow.Add(ttl).ToUnixTimeSeconds();
+        var dto = new PayloadDto
+        {
+            sub = sub,
+            exp = FarFuture,
+            // Empty means "no claim": the JSON says null, and [JsonIgnore] drops it, so a plain
+            // game token keeps exactly the shape it had before the profile claims existed.
+            name = string.IsNullOrEmpty(name) ? null : name,
+            avatar = string.IsNullOrEmpty(avatar) ? null : avatar,
+        };
         var payload = Encoding.UTF8.GetBytes(JsonSerializer.Serialize(dto));
 
         var head = Base64Url.EncodeToString(HeaderBytes);
         var body = Base64Url.EncodeToString(payload);
         var signingInput = $"{head}.{body}";
-        var sig = Base64Url.EncodeToString(Sign(signingInput));
+        var sig = Base64Url.EncodeToString(
+            HMACSHA256.HashData(_key, Encoding.UTF8.GetBytes(signingInput)));
         return $"{signingInput}.{sig}";
     }
 
-    public bool TryVerify(string token, out string sub) => TryVerify(token, out sub, out _);
-
-    public bool TryVerify(string token, out string sub, out bool ephemeral)
-    {
-        var ok = TryVerifyClaims(token, out var claims);
-        sub = claims.Sub;
-        ephemeral = claims.Ephemeral;
-        return ok;
-    }
-
-    public bool TryVerifyClaims(string token, out JwtClaims claims)
-    {
-        claims = new JwtClaims("", "", "", false, false);
-        if (string.IsNullOrEmpty(token)) return false;
-
-        var parts = token.Split('.');
-        if (parts.Length != 3) return false;
-
-        var expectedSig = Sign($"{parts[0]}.{parts[1]}");
-        byte[] actualSig;
-        try { actualSig = Base64Url.DecodeFromChars(parts[2]); }
-        catch { return false; }
-        if (!CryptographicOperations.FixedTimeEquals(expectedSig, actualSig)) return false;
-
-        PayloadDto? payload;
-        try { payload = JsonSerializer.Deserialize<PayloadDto>(Base64Url.DecodeFromChars(parts[1])); }
-        catch { return false; }
-        if (payload is null || payload.sub is null) return false;
-        if (payload.exp <= DateTimeOffset.UtcNow.ToUnixTimeSeconds()) return false;
-
-        claims = new JwtClaims(payload.sub, payload.name ?? "", payload.avatar ?? "",
-            payload.eph, payload.captcha);
-        return true;
-    }
-
-    /// Reads the `sub` claim WITHOUT verifying the signature or expiry. Dev-only:
-    /// lets SignInAsSteam accept any JWT (e.g. a token from another server) as an
-    /// identity. Never use for real authorization - the signature is the trust.
+    /// Reads the `sub` claim WITHOUT verifying the signature or expiry. Not a security check:
+    /// the token is a client-side identity hint only (used to keep per-account state when a
+    /// token names an account). Returns false for anything that is not a JWT-shaped string.
     public static bool TryReadSubjectUnverified(string token, out string sub)
     {
         sub = "";
@@ -99,26 +73,14 @@ public sealed class JwtService(string secret, TimeSpan lifetime)
         catch { return false; }
     }
 
-    private byte[] Sign(string signingInput) =>
-        HMACSHA256.HashData(_key, Encoding.UTF8.GetBytes(signingInput));
-
     private sealed class PayloadDto
     {
         public string? sub { get; set; }
         public long exp { get; set; }
-        // Omitted when default so ordinary game tokens stay byte-identical to pre-dashboard ones.
-        [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingDefault)]
-        public bool eph { get; set; }
+        // Omitted when default so a plain token stays byte-identical to pre-dashboard ones.
         [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingDefault)]
         public string? name { get; set; }
         [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingDefault)]
         public string? avatar { get; set; }
-        [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingDefault)]
-        public bool captcha { get; set; }
     }
 }
-
-/// Verified payload. Mirrors Rust middleware::jwt::Claims minus `exp`, which
-/// TryVerify has already enforced by the time a caller sees this.
-public readonly record struct JwtClaims(
-    string Sub, string Name, string Avatar, bool Ephemeral, bool Captcha);

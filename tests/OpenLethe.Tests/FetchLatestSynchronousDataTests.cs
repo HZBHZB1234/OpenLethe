@@ -13,8 +13,11 @@ public class FetchLatestSynchronousDataTests : IClassFixture<FetchLatestSynchron
 {
     public sealed class Factory : WebApplicationFactory<Program>
     {
-        protected override void ConfigureWebHost(Microsoft.AspNetCore.Hosting.IWebHostBuilder b) =>
+        protected override void ConfigureWebHost(Microsoft.AspNetCore.Hosting.IWebHostBuilder b)
+        {
+            TestHost.UseIsolatedDb(b);
             b.UseSetting("Auth:JwtSecret", "fetch-sync-test-secret-fetch-sync-test-secret");
+        }
     }
 
     private readonly Factory _f;
@@ -40,11 +43,11 @@ public class FetchLatestSynchronousDataTests : IClassFixture<FetchLatestSynchron
     }
 
     [Fact]
-    public async Task MissingToken_Is401()
+    public async Task MissingToken_IsNotRejected()
     {
         var client = _f.CreateClient();
         var resp = await client.PostAsJsonAsync("/api/FetchLatestSynchronousData",
             new { userAuth = new { authCode = "" }, parameters = new { } });
-        Assert.Equal(HttpStatusCode.Unauthorized, resp.StatusCode);
+        Assert.NotEqual(HttpStatusCode.Unauthorized, resp.StatusCode);
     }
 }

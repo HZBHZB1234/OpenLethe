@@ -1,7 +1,7 @@
 using OpenLethe.Data;
 
-[Collection("postgres")]
-public class AccountStoreTests(PostgresFixture db)
+[Collection("db")]
+public class AccountStoreTests(SqliteFixture db)
 {
     [SkippableFact]
     public async Task GetOrCreate_IsIdempotent_ForSameUsername()

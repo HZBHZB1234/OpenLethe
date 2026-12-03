@@ -7,11 +7,12 @@ public sealed class AppDbContext(DbContextOptions<AppDbContext> options) : DbCon
 {
     public DbSet<Account> Accounts => Set<Account>();
 
-    /// Every game-data column; each is jsonb.
+    /// Every game-data column; each is a JSON text document.
     internal static readonly string[] JsonColumns =
     {
         nameof(Account.Formations), nameof(Account.Egos), nameof(Account.Personalities),
-        nameof(Account.Announcers), nameof(Account.UserInfo), nameof(Account.CustomTheme),
+        nameof(Account.Announcers), nameof(Account.UserInfo), nameof(Account.ItemList),
+        nameof(Account.CustomTheme),
         nameof(Account.CustomIdentities), nameof(Account.CustomEgos),
         nameof(Account.CustomEgoGifts), nameof(Account.CustomEgoGiftDropPools),
         nameof(Account.CustomMdBattles), nameof(Account.CustomMdCommonData),
@@ -34,15 +35,13 @@ public sealed class AppDbContext(DbContextOptions<AppDbContext> options) : DbCon
         a.ToTable("accounts");
         a.HasKey(x => x.Id);
         a.HasIndex(x => x.Username).IsUnique();
+        // App-assigned (AccountStore picks max+1 and retries on a collision): SQLite only
+        // auto-generates INTEGER PRIMARY KEY columns, and this is a plain unique int.
         a.HasIndex(x => x.IngameId).IsUnique();
-        // DB-generated so concurrent signups can't collide; BY DEFAULT (not ALWAYS)
-        // because the dashboard's ingameid/update writes explicit values.
-        a.Property(x => x.IngameId).UseIdentityByDefaultColumn();
-        // Filtered: dev-login accounts share DiscordId == null.
-        a.HasIndex(x => x.DiscordId).IsUnique().HasFilter("\"DiscordId\" IS NOT NULL");
         a.Property(x => x.Username).IsRequired();
 
-        foreach (var name in JsonColumns) a.Property(name).HasColumnType("jsonb");
+        // SQLite has no jsonb: the documents are stored as TEXT, unchanged.
+        foreach (var name in JsonColumns) a.Property(name).HasColumnType("TEXT");
     }
 
     public override int SaveChanges(bool acceptAllChangesOnSuccess)
@@ -57,10 +56,10 @@ public sealed class AppDbContext(DbContextOptions<AppDbContext> options) : DbCon
         return base.SaveChangesAsync(acceptAllChangesOnSuccess, ct);
     }
 
-    /// jsonb doesn't store the text it was given: it reorders keys and respaces, so a
-    /// document read back and re-serialized unchanged never string-equals what was loaded,
-    /// and EF would rewrite it. Each rewrite of a large document leaves a dead TOAST copy
-    /// behind for autovacuum, so unmark any document whose JSON content is the same.
+    /// A handler that reads a document and re-serializes it unchanged would otherwise be an
+    /// UPDATE: Postgres normalized jsonb text, and SQLite round-trips whatever string it was
+    /// given, but a handler can still reorder/normalize on its own. Unmark any document whose
+    /// JSON content is the same so those requests stay read-only.
     ///
     /// A custom MD upload that really changed restamps CustomMdRevision. The stamp is a fresh
     /// value, not an increment: a scoped upload never loaded the old one. The client re-sends
