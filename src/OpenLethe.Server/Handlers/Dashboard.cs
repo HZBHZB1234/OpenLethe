@@ -133,7 +133,24 @@ public static class DashboardEndpoints
         }));
 
         // Declared in dashboard.rs but served off the root router, unauthenticated.
-        app.MapGet("/serverinfos", () => Results.Content(ServerInfosJson, "application/json"));
+        //
+        // The game asks for this BEFORE login and picks the entry whose `versions` list
+        // contains its own version. A client newer than the shipped list therefore never
+        // reaches the lobby - it stops at 「当前游戏客户端不是最新版本」. The request-rewrite
+        // plugin points the game's fetch here and appends the client's version as `?v=`,
+        // which is then accepted on top of the shipped list.
+        app.MapGet("/serverinfos", (HttpContext ctx) =>
+        {
+            var clientVersion = ctx.Request.Query["v"].ToString();
+            if (IsVersionLike(clientVersion.Trim()))
+            {
+                ctx.RequestServices.GetRequiredService<ILoggerFactory>()
+                    .CreateLogger(typeof(DashboardEndpoints))
+                    .LogInformation("serverinfos: client version {Version}", clientVersion.Trim());
+            }
+
+            return Results.Content(ServerInfosJson(clientVersion), "application/json");
+        });
 
         return app;
     }
@@ -236,13 +253,18 @@ public static class DashboardEndpoints
         "Heathcliff", "Ishmael", "Rodion", "Sinclair", "Outis", "Gregor",
     ];
 
-    private const string ServerInfosJson = """
+    /// The list upstream ships. It is only a fallback: the client's own version is prepended
+    /// when it reports one, so a game update does not have to wait for this constant to catch up.
+    private const string DefaultServerVersions =
+        """["1.103.0","1.100.0","1.90.0","1.98.0","1.93.0","1.94.0","1.95.1","1.96.0","1.98.1","1.99.0"]""";
+
+    private const string ServerInfosTemplate = """
         [
           {
             "platform": "windows",
             "serviceType": "product",
             "serverId": "win_product",
-            "versions": ["1.103.0","1.100.0","1.90.0","1.98.0","1.93.0","1.94.0","1.95.1","1.96.0","1.98.1","1.99.0"],
+            "versions": __VERSIONS__,
             "serverUrl": "https://www.limbuscompanyapi.com",
             "logServerUrl": "https://battlelog.limbuscompanyapi.com",
             "subAccountLogServerUrl": "https://subbattlelog.limbuscompanyapi.com",
@@ -261,6 +283,33 @@ public static class DashboardEndpoints
           }
         ]
         """;
+
+    /// The shipped list, with the caller's own version prepended when it looks like one.
+    ///
+    /// The client asks「有没有我能用的服务器」by looking for its own version in `versions`,
+    /// so an unknown version has to be refused (a garbage string would make the JSON array
+    /// unserializable for the client). Anything that is not dotted digits falls back to the
+    /// shipped list, which is the pre-existing behaviour.
+    private static string ServerInfosJson(string clientVersion)
+    {
+        var version = clientVersion.Trim();
+        if (!IsVersionLike(version)) return ServerInfosTemplate.Replace("__VERSIONS__", DefaultServerVersions);
+
+        var versions = "[\"" + version + "\"," + DefaultServerVersions[1..];
+        return ServerInfosTemplate.Replace("__VERSIONS__", versions);
+    }
+
+    /// Digits and dots only, at least one dot, bounded length - the shape of `1.120.1`.
+    private static bool IsVersionLike(string value)
+    {
+        if (value.Length is 0 or > 24 || !value.Contains('.')) return false;
+        foreach (var c in value)
+        {
+            if (c != '.' && (c < '0' || c > '9')) return false;
+        }
+
+        return true;
+    }
 
     private sealed class IngameIdResponse { public int ingameId; }
 
