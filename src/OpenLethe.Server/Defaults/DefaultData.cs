@@ -11,12 +11,10 @@ public static class DefaultData
     public const long DefaultPersonalityLevel = 60;
 
     // Memoized builders: Lazy<T> defers the expensive scan/parse on first call.
-    // Public methods return shallow copies to prevent mutation of the cache.
-    // ponytail: the "shallow copy" only clones the List<T> container (new(_field.Value));
-    // the element instances inside are shared across every caller and every call. A future
-    // handler that mutates a returned element in place (e.g. a level-up bumping .level) would
-    // corrupt the process-wide cache for all other accounts. Such a consumer must deep-copy the
-    // element itself (or these builders must switch to per-call deep copies).
+    // The cached instances never leave this class: the accessors below copy every element they
+    // hand out, because callers mutate what they receive in place (the admin panel's max-level /
+    // unlock-all loops) and a shared instance would rewrite the process-wide defaults for every
+    // account until restart.
     private static readonly Lazy<List<Ego>> _egos = new(BuildFormattedEgos);
     private static readonly Lazy<List<ResultPersonality>> _personalities = new(BuildFormattedPersonalities);
     private static readonly Lazy<List<UserUnlockCode>> _userCodes = new(BuildFormattedUserCodes);
@@ -25,7 +23,10 @@ public static class DefaultData
     private static readonly Lazy<List<MainChapterState>> _chapterStateInit = new(() => BuildMainChapterState(ct: 0, cn: 0));
 
     // static-data/ego/ -> owned-ego defaults.
-    public static List<Ego> GetFormattedEgos() => new(_egos.Value);
+    public static List<Ego> GetFormattedEgos() =>
+        _egos.Value
+            .Select(e => new Ego { ego_id = e.ego_id, gacksung = e.gacksung, acquire_time = e.acquire_time })
+            .ToList();
 
     private static List<Ego> BuildFormattedEgos() =>
         StaticData.GetList<IdStruct>("static-data/ego/")
@@ -33,7 +34,19 @@ public static class DefaultData
             .ToList();
 
     // static-data/personality/ -> personality defaults; order_id is the index.
-    public static List<ResultPersonality> GetFormattedPersonalities() => new(_personalities.Value);
+    public static List<ResultPersonality> GetFormattedPersonalities() =>
+        _personalities.Value
+            .Select(p => new ResultPersonality
+            {
+                personality_id = p.personality_id,
+                order_id = p.order_id,
+                gacksung_illust_type = p.gacksung_illust_type,
+                gacksung = p.gacksung,
+                acquire_time = p.acquire_time,
+                level = p.level,
+                exp = p.exp,
+            })
+            .ToList();
 
     private static List<ResultPersonality> BuildFormattedPersonalities() =>
         StaticData.GetList<IdStruct>("static-data/personality/")

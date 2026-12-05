@@ -33,8 +33,9 @@ public sealed class LocalUserMiddleware(RequestDelegate next)
     private static async Task<(string? Sub, JsonElement? Parameters)> TryReadEnvelopeAsync(HttpRequest req)
     {
         if (req.ContentLength == 0) return (null, null);
-        if (!(req.ContentType?.Contains("json", StringComparison.OrdinalIgnoreCase) ?? false))
-            return (null, null);
+        // HasJsonContentType also accepts application/*+json and rejects look-alikes such as
+        // text/jsonp, which became envelopes under the old substring test.
+        if (!req.HasJsonContentType()) return (null, null);
 
         req.EnableBuffering();
         try

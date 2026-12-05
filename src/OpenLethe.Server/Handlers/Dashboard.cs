@@ -1,4 +1,5 @@
 using System.Text.Json;
+using System.Text.Json.Nodes;
 using Microsoft.EntityFrameworkCore;
 using OpenLethe.Data;
 using OpenLethe.Resources;
@@ -142,7 +143,7 @@ public static class DashboardEndpoints
         app.MapGet("/serverinfos", (HttpContext ctx) =>
         {
             var clientVersion = ctx.Request.Query["v"].ToString();
-            if (IsVersionLike(clientVersion.Trim()))
+            if (System.Version.TryParse(clientVersion.Trim(), out _))
             {
                 ctx.RequestServices.GetRequiredService<ILoggerFactory>()
                     .CreateLogger(typeof(DashboardEndpoints))
@@ -284,31 +285,22 @@ public static class DashboardEndpoints
         ]
         """;
 
-    /// The shipped list, with the caller's own version prepended when it looks like one.
+    /// The shipped list, with the caller's own version prepended when it parses as one.
     ///
     /// The client asks「有没有我能用的服务器」by looking for its own version in `versions`,
     /// so an unknown version has to be refused (a garbage string would make the JSON array
-    /// unserializable for the client). Anything that is not dotted digits falls back to the
-    /// shipped list, which is the pre-existing behaviour.
+    /// unserializable for the client). Anything that is not a dotted numeric version falls back to
+    /// the shipped list, which is the pre-existing behaviour.
     private static string ServerInfosJson(string clientVersion)
     {
+        // The array is built as a JsonNode, not by slicing the constant's text: the serializer's
+        // output is the whole array's bytes. Only the `versions` slot of the template is replaced,
+        // because the rest of the document's exact text is part of the client's update check.
+        var versions = JsonNode.Parse(DefaultServerVersions)!.AsArray();
         var version = clientVersion.Trim();
-        if (!IsVersionLike(version)) return ServerInfosTemplate.Replace("__VERSIONS__", DefaultServerVersions);
+        if (System.Version.TryParse(version, out _)) versions.Insert(0, version);
 
-        var versions = "[\"" + version + "\"," + DefaultServerVersions[1..];
-        return ServerInfosTemplate.Replace("__VERSIONS__", versions);
-    }
-
-    /// Digits and dots only, at least one dot, bounded length - the shape of `1.120.1`.
-    private static bool IsVersionLike(string value)
-    {
-        if (value.Length is 0 or > 24 || !value.Contains('.')) return false;
-        foreach (var c in value)
-        {
-            if (c != '.' && (c < '0' || c > '9')) return false;
-        }
-
-        return true;
+        return ServerInfosTemplate.Replace("__VERSIONS__", versions.ToJsonString());
     }
 
     private sealed class IngameIdResponse { public int ingameId; }
