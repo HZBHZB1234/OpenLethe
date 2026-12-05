@@ -20,7 +20,10 @@ public static class RailwayRules
     /// Seeds are a plain roll; the capture's values all land under 1e8.
     public const int SeedBound = 100_000_000;
 
-    public static string NowIso() => DateTime.UtcNow.ToString("yyyy-MM-ddTHH:mm:ss.fffZ");
+    // Invariant culture: the wire shape is fixed, but the current culture's calendar and time
+    // separator are not (th-TH emits a Buddhist year, fi-FI a '.' separator).
+    public static string NowIso() =>
+        DateTime.UtcNow.ToString("yyyy-MM-ddTHH:mm:ss.fffZ", System.Globalization.CultureInfo.InvariantCulture);
 
     // ---- list bookkeeping ----
 
@@ -77,8 +80,10 @@ public static class RailwayRules
             .ToList();
     }
 
+    // The bundled endDate values are always "...Z"; parse them invariantly so a Thai or Finnish
+    // current culture cannot reinterpret the date (same semantics for well-formed values).
     private static bool Expired(string? endDate, DateTime now) =>
-        endDate is not null && DateTime.TryParse(endDate, null,
+        endDate is not null && DateTime.TryParse(endDate, System.Globalization.CultureInfo.InvariantCulture,
             System.Globalization.DateTimeStyles.AdjustToUniversal | System.Globalization.DateTimeStyles.AssumeUniversal,
             out var end) && end < now;
 

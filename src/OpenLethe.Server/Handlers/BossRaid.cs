@@ -17,7 +17,9 @@ public static class BossRaidEndpoints
     private const int StateInProgress = 2;
     private const int StateFinished = 3;
 
-    private static string Now() => DateTime.UtcNow.ToString("yyyy-MM-dd'T'HH:mm:ss.fff'Z'");
+    // Invariant culture keeps the wire shape fixed regardless of the server's current culture.
+    private static string Now() =>
+        DateTime.UtcNow.ToString("yyyy-MM-dd'T'HH:mm:ss.fff'Z'", System.Globalization.CultureInfo.InvariantCulture);
 
     private static void SetDante(object? updated, DanteAbility? pool)
     {
