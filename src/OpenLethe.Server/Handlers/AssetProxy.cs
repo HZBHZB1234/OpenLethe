@@ -62,7 +62,7 @@ public static class AssetProxy
         var cache = new UnityBundleCache();
         var trace = new AssetTrace(20);
 
-        app.MapGet("/limbusprivate/aa/{**path}", async (
+        app.MapGet("/portablelethe/aa/{**path}", async (
             string path, HttpContext ctx, IHttpClientFactory http, ILoggerFactory logs,
             CancellationToken ct) =>
         {

@@ -154,7 +154,7 @@ app.Use(async (ctx, next) =>
 app.MapGet("/health", () => "ok");
 
 app.MapModFiles();   // /Lethe.dll etc - LetheLauncher fetches these before launch
-app.MapAssetProxy(); // /limbusprivate/aa/* - the game's Addressables traffic, kept off the network
+app.MapAssetProxy(); // /portablelethe/aa/* - the game's Addressables traffic, kept off the network
 app.MapAuth();
 app.MapAdmin();
 app.MapLocale();

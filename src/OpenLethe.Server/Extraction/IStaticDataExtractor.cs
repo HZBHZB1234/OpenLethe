@@ -9,7 +9,7 @@ public readonly record struct StaticDataExtractInfo(int FilesWritten, string? Bu
 
 /// Pulls the game's static-data tables out of the local Unity cache onto this machine.
 ///
-/// The real implementation lives in the sibling project LimbusPrivate.UnityData and is wired
+/// The real implementation lives in the sibling project PortableLethe.UnityData and is wired
 /// in at COMPILE time only when that project is present (see OpenLethe.Server.csproj,
 /// UseUnityData). When it is not, NullStaticDataExtractor stands in and the server still
 /// starts: it just tells the operator to provide STATIC_DATA_DIR itself.
@@ -23,7 +23,7 @@ public interface IStaticDataExtractor
     StaticDataExtractInfo Extract(string gameDir, string outputDir, Action<string> log);
 }
 
-/// Build without LimbusPrivate.UnityData: nothing to extract with.
+/// Build without PortableLethe.UnityData: nothing to extract with.
 public sealed class NullStaticDataExtractor : IStaticDataExtractor
 {
     public bool IsAvailable => false;
@@ -36,7 +36,7 @@ public sealed class NullStaticDataExtractor : IStaticDataExtractor
 }
 
 #if UNITYDATA_EXTRACTOR
-/// The real extractor: LimbusPrivate.UnityData reads the addressables catalog and the
+/// The real extractor: PortableLethe.UnityData reads the addressables catalog and the
 /// static_s1_0_assets_all_* bundle from %LOCALAPPDATA%Low\Unity and writes the JSON tables.
 public sealed class UnityDataStaticDataExtractor : IStaticDataExtractor
 {
@@ -44,7 +44,7 @@ public sealed class UnityDataStaticDataExtractor : IStaticDataExtractor
 
     public StaticDataExtractInfo Extract(string gameDir, string outputDir, Action<string> log)
     {
-        var result = LimbusPrivate.UnityData.StaticDataExtractor.ExtractFromCache(gameDir, outputDir, log);
+        var result = PortableLethe.UnityData.StaticDataExtractor.ExtractFromCache(gameDir, outputDir, log);
         if (result is null) return StaticDataExtractInfo.None;
 
         log($"[staticdata] extracted {result.FilesWritten} file(s) from bundle {result.BundlePath} " +

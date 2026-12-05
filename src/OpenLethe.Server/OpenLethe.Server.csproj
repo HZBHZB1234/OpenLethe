@@ -10,7 +10,7 @@
          the reference the server compiles in NullStaticDataExtractor and logs that it cannot
          extract (see Extraction/IStaticDataExtractor.cs). -->
     <UseUnityData Condition="'$(UseUnityData)' == ''">true</UseUnityData>
-    <UnityDataProject>$(MSBuildThisFileDirectory)..\..\..\core\UnityData\LimbusPrivate.UnityData.csproj</UnityDataProject>
+    <UnityDataProject>$(MSBuildThisFileDirectory)..\..\..\core\UnityData\PortableLethe.UnityData.csproj</UnityDataProject>
   </PropertyGroup>
 
   <ItemGroup>

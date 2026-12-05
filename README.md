@@ -1,7 +1,7 @@
 # OpenLethe server (single-player fork)
 
 ASP.NET Core 9 port of the Lethe game server, reduced to what a **single local player** needs:
-it runs as a child process of the LimbusPrivate framework, bound to `127.0.0.1`, with no
+it runs as a child process of the PortableLethe framework, bound to `127.0.0.1`, with no
 authentication, no database server and no bundled game data.
 
 | Upstream | Here |
@@ -52,11 +52,11 @@ framework polls it every 500 ms while launching.
 ## Static data and mod files come from this machine
 
 On startup `StaticDataDir` is indexed. If it holds no JSON, the server asks
-`LimbusPrivate.UnityData.StaticDataExtractor.ExtractFromCache(gameDir, staticDir, log)` to pull
+`PortableLethe.UnityData.StaticDataExtractor.ExtractFromCache(gameDir, staticDir, log)` to pull
 the `static_s1_0_assets_all_*` tables out of `%LOCALAPPDATA%Low\Unity\ProjectMoon_LimbusCompany`.
 If that yields nothing either, the log says exactly what to do and **the server keeps running**
 (see `Extraction/StaticDataBootstrap.cs`). The extractor is a compile-time reference to
-`core/UnityData/LimbusPrivate.UnityData.csproj`; build with `-p:UseUnityData=false` to exclude
+`core/UnityData/PortableLethe.UnityData.csproj`; build with `-p:UseUnityData=false` to exclude
 it (the server then compiles in `NullStaticDataExtractor`).
 
 Two layouts are read, side by side:

@@ -7,7 +7,7 @@ namespace OpenLethe.Resources;
 /// moved from rust_embed to a directory).
 ///
 /// Layout under the configured root (STATIC_DATA_DIR, default &lt;content root&gt;/static), as
-/// produced by LimbusPrivate.UnityData.StaticDataExtractor:
+/// produced by PortableLethe.UnityData.StaticDataExtractor:
 ///
 ///   &lt;root&gt;/StaticData/static-data/&lt;table&gt;/*.json    one file per table row set
 ///   &lt;root&gt;/Localize/en/*.json                       the client's English localize tables
@@ -169,7 +169,7 @@ public static class StaticData
     }
 
     /// The files a folder scan should read. Two layouts are supported, because the same root can
-    /// come either from a hand-staged upstream checkout or from LimbusPrivate.UnityData:
+    /// come either from a hand-staged upstream checkout or from PortableLethe.UnityData:
     ///
     ///   &lt;root&gt;/StaticData/static-data/&lt;table&gt;/&lt;name&gt;.json   (upstream checkout)
     ///   &lt;root&gt;/StaticData/static-data/&lt;table&gt;-&lt;key&gt;.json    (extractor output, flat)

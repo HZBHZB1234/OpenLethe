@@ -2,7 +2,7 @@ namespace OpenLethe.Resources;
 
 /// The static-data table names, as a set.
 ///
-/// <para>Needed only to disambiguate the FLAT layout that LimbusPrivate.UnityData writes
+/// <para>Needed only to disambiguate the FLAT layout that PortableLethe.UnityData writes
 /// (<c>StaticData/static-data/&lt;table&gt;-&lt;key&gt;.json</c>, one file per client TextAsset): a
 /// table name can be a prefix of another one (<c>ego</c> vs <c>ego-gift</c> vs
 /// <c>ego-gift-mirrordungeon</c>), so the reader groups a file under the LONGEST table name

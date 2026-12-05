@@ -1,5 +1,5 @@
 @echo off
-REM Build and start the server locally, loopback-only. The LimbusPrivate framework normally
+REM Build and start the server locally, loopback-only. The PortableLethe framework normally
 REM starts the published exe itself; this is the standalone path.
 setlocal
 set CONFIG=Release

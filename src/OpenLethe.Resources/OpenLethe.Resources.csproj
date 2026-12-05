@@ -11,7 +11,7 @@
 
   <!-- None of the data trees may be embedded in, or copied beside, the assembly: static data is
        read from the local machine at runtime (STATIC_DATA_DIR, extracted from the game's Unity
-       cache by LimbusPrivate.UnityData). See StaticData.cs. The checked-in StaticData/ and
+       cache by PortableLethe.UnityData). See StaticData.cs. The checked-in StaticData/ and
        Localize/ trees are now only a development fixture; the tests point STATIC_DATA_DIR here. -->
   <ItemGroup>
     <EmbeddedResource Remove="StaticData\**\*.json" />
