@@ -17,10 +17,14 @@ namespace OpenLethe.Server.Handlers;
 /// while the 3 that are not are the ones the Steam install ships and the local provider serves
 /// off disk). What actually arrives here:
 ///
-///   1. `catalog_S1.hash` / `catalog_S1.bin` - normally answered with the copy the Steam install
-///      carries, which makes the client's remote==local check pass and suppresses the
-///      content-update prompt; `AssetCatalogSource=cdn` (only honoured in `AssetFetchMode=cdn`)
-///      passes it through to the CDN instead, so the player is offered that update.
+///   1. `catalog_S1.hash` / `catalog_S1.bin` - replayed from the CDN like everything else, because
+///      the client's bundle cache is keyed by the *catalog it downloaded*, not by the copy the
+///      install carries. Answering with the Steam copy is what manufactures a fake content
+///      update: on this machine the two catalogs share all 1624 bundles but 12 of them have a
+///      different content hash, and the cache only holds the CDN's - so the client asked for
+///      585 MB it already had, while vanilla (which gets the CDN catalog) asked for nothing.
+///      `AssetCatalogSource=bundled` forces the Steam copy, and a failed CDN fetch falls back to
+///      it so login still works offline.
 ///   2. a bundle (`..._&lt;32hex&gt;.bundle`) that the client did **not** have cached - the 32-hex
 ///      is the cache's inner directory name, so a local copy is found without parsing the
 ///      catalog; failing that, `AssetFetchMode=cdn` fetches it from the official CDN (with the
@@ -55,12 +59,11 @@ public static class AssetProxy
         var cdnBase = (cfg["AssetCdnBase"] ?? DefaultCdnBase).TrimEnd('/');
         var cdnHeader = cfg["AssetCdnHeader"] ?? DefaultCdnHeaderValue;
 
-        // "bundled" answers the catalog with the copy the Steam install carries, which is what
-        // makes the client's remote==local check pass and suppresses the content-update prompt.
-        // "cdn" hands the client the CDN's newest catalog instead, so it computes that update and
-        // asks the player to download it - useful when the depot is behind. It needs the network,
-        // so it is only honoured in "cdn" mode; "local" always replays the bundled catalog.
-        var catalogFromCdn = string.Equals(cfg["AssetCatalogSource"], "cdn", StringComparison.OrdinalIgnoreCase)
+        // The catalog is replayed from the CDN by default - the same bytes vanilla gets, so the
+        // client's content check matches the cache it was filled from. `bundled` forces the copy
+        // the Steam install carries (offline, or when someone wants the depot's view); `local`
+        // has no network at all, so it also replays the bundled copy.
+        var catalogFromCdn = !string.Equals(cfg["AssetCatalogSource"], "bundled", StringComparison.OrdinalIgnoreCase)
                              && !localOnly;
 
         var cache = new UnityBundleCache();
@@ -83,23 +86,35 @@ public static class AssetProxy
 
             var name = Path.GetFileName(rel);
 
-            if (Is(name, "catalog_S1.hash") || Is(name, "catalog.hash"))
+            var catalogFile =
+                Is(name, "catalog_S1.hash") || Is(name, "catalog.hash") ? "catalog.hash" :
+                Is(name, "catalog_S1.bin") || Is(name, "catalog.bin") ? "catalog.bin" :
+                null;
+
+            if (catalogFile is not null && !catalogFromCdn)
             {
-                if (!catalogFromCdn)
-                {
-                    trace.Record(log, rel, "bundled catalog");
-                    return ServeBundled(paths, "catalog.hash");
-                }
+                trace.Record(log, rel, "bundled catalog");
+                return ServeBundled(paths, catalogFile);
             }
-            else if (Is(name, "catalog_S1.bin") || Is(name, "catalog.bin"))
+
+            if (catalogFile is not null)
             {
-                if (!catalogFromCdn)
+                // Buffered rather than streamed: the file is ~6 MB, and a failed fetch has to be
+                // able to fall back instead of handing the client half a catalog.
+                var bytes = await FetchBytesAsync(origin, rel, ctx.Request.QueryString.Value ?? "",
+                    cdnHeader, http, log, ct);
+                if (bytes is null)
                 {
-                    trace.Record(log, rel, "bundled catalog");
-                    return ServeBundled(paths, "catalog.bin");
+                    trace.Record(log, rel, "bundled fallback");
+                    log.LogWarning("aa: {Path} unreachable; answering with the copy the game install carries", rel);
+                    return ServeBundled(paths, catalogFile);
                 }
+
+                trace.Record(log, rel, "cdn catalog");
+                return Results.Bytes(bytes, "application/octet-stream");
             }
-            else if (cache.Find(rel) is { } cached)
+
+            if (cache.Find(rel) is { } cached)
             {
                 // Only reachable for a bundle the client did not find in its own cache: Unity
                 // checks that before sending, so a cached bundle never becomes a request at all.
@@ -280,6 +295,39 @@ public static class AssetProxy
             ? cdnBase
             : $"https://{host}";
 
+    /// <summary>
+    /// Fetches a small file whole (the catalog is ~6 MB) so a failed upstream can be answered
+    /// with the copy the install carries instead of a broken catalog.
+    /// </summary>
+    private static async Task<byte[]?> FetchBytesAsync(
+        string origin, string rel, string query, string cdnHeader,
+        IHttpClientFactory http, ILogger log, CancellationToken ct)
+    {
+        var url = $"{origin}/{rel}{query}";
+        try
+        {
+            using var client = http.CreateClient(nameof(AssetProxy));
+            using var request = new HttpRequestMessage(HttpMethod.Get, url);
+            if (!string.IsNullOrEmpty(cdnHeader))
+                request.Headers.TryAddWithoutValidation(CdnGateHeader, cdnHeader);
+
+            using var res = await client.SendAsync(request, ct);
+            if (!res.IsSuccessStatusCode)
+            {
+                log.LogWarning("aa: upstream {Status} for {Url}", (int)res.StatusCode, url);
+                return null;
+            }
+
+            log.LogInformation("aa: {Path} fetched from the CDN", rel);
+            return await res.Content.ReadAsByteArrayAsync(ct);
+        }
+        catch (Exception e) when (e is HttpRequestException or TaskCanceledException or IOException)
+        {
+            log.LogWarning("aa: upstream failed for {Url}: {Message}", url, e.Message);
+            return null;
+        }
+    }
+
     /// One line per distinct path (the first N), so this layer can be reasoned about from the
     /// log instead of guessed: it says which route actually saw the request and how it answered.
     /// Repeat loads of the same bundle are only counted - a hit here means the client did NOT
@@ -300,6 +348,7 @@ public static class AssetProxy
             switch (source)
             {
                 case "bundled catalog": _bundledCatalog++; break;
+                case "cdn catalog": _cdn++; break;
                 case "unity cache": _cache++; break;
                 case "cdn": _cdn++; break;
                 default: _miss++; break;
