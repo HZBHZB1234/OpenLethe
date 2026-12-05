@@ -1,3 +1,5 @@
+using Microsoft.AspNetCore.StaticFiles;
+
 namespace OpenLethe.Server.Handlers;
 
 /// The files LetheLauncher downloads from the server root before starting the game, plus the
@@ -49,12 +51,12 @@ public static class ModFiles
         return app;
     }
 
-    private static string ContentType(string name) => Path.GetExtension(name) switch
-    {
-        ".json" => "application/json",
-        ".txt" => "text/plain",
-        _ => "application/octet-stream",
-    };
+    // The framework's table covers .json (application/json) and .txt (text/plain); everything
+    // else - the three .dll files included - is served as a byte stream, as before.
+    private static readonly FileExtensionContentTypeProvider ContentTypes = new();
+
+    private static string ContentType(string name) =>
+        ContentTypes.TryGetContentType(name, out var type) ? type : "application/octet-stream";
 
     /// Verbatim from Rust's handle_meta. The dates are the client's "show no notices"
     /// window, not anything we generate.
