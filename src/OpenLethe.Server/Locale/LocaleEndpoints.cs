@@ -143,24 +143,44 @@ public static partial class LocaleEndpoints
         return ParseJsonBody(content);
     }
 
-    /// Models like to wrap JSON in prose or a fence, so fall back to the outermost
-    /// brace pair before giving up. Same two-step as Rust.
+    /// Models like to wrap JSON in prose or a fence, so fall back to the first JSON value in the
+    /// text before giving up. Same two-step as Rust.
     public static JsonElement ParseJsonBody(string content)
     {
         try { return JsonDocument.Parse(content).RootElement.Clone(); }
         catch (JsonException) { }
 
-        var start = content.IndexOf('{');
-        var end = content.LastIndexOf('}');
-        if (start < 0 || end <= start)
-            throw new InvalidOperationException($"Could not find JSON in response: {content}");
-
-        try { return JsonDocument.Parse(content[start..(end + 1)]).RootElement.Clone(); }
-        catch (JsonException)
+        // Utf8JsonReader cannot resync after prose, so the candidates are the value openers in the
+        // text; from one of them it consumes exactly one value - which is what makes "{..} {..}"
+        // yield the first object instead of the outermost-braces slice that parses as neither.
+        var bytes = Encoding.UTF8.GetBytes(content);
+        var sawOpener = false;
+        for (var i = 0; i < bytes.Length; i++)
         {
-            throw new InvalidOperationException($"Could not parse response as JSON: {content}");
+            if (bytes[i] != (byte)'{' && bytes[i] != (byte)'[') continue;
+
+            var reader = new Utf8JsonReader(bytes.AsSpan(i), ScannerOptions);
+            if (!reader.Read() || reader.TokenType is not (JsonTokenType.StartObject or JsonTokenType.StartArray))
+                continue;
+
+            sawOpener = true;
+            try { return JsonDocument.ParseValue(ref reader).RootElement.Clone(); }
+            catch (JsonException) { }
         }
+
+        throw new InvalidOperationException(sawOpener
+            ? $"Could not parse response as JSON: {content}"
+            : $"Could not find JSON in response: {content}");
     }
+
+    /// Permissive reader settings: a model may answer with comments, a trailing comma, or a
+    /// second value after the payload.
+    private static readonly JsonReaderOptions ScannerOptions = new()
+    {
+        CommentHandling = JsonCommentHandling.Skip,
+        AllowTrailingCommas = true,
+        AllowMultipleValues = true,
+    };
 
     private static string Compact(JsonElement skill) =>
         JsonSerializer.Serialize(

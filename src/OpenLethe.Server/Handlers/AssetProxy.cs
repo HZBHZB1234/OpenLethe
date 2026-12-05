@@ -164,6 +164,7 @@ public static class AssetProxy
 
             // Neither the response nor the client is disposed here: the body is written to the
             // client after this method returns, so the JSON/stream has to keep the connection.
+            // The write callback below takes ownership of all four instead.
             var res = await client.SendAsync(request, HttpCompletionOption.ResponseHeadersRead, ct);
 
             if (!res.IsSuccessStatusCode)
@@ -186,69 +187,27 @@ public static class AssetProxy
                 return Results.Text($"upstream {status}", "text/plain", statusCode: 404);
             }
 
-            var stream = await res.Content.ReadAsStreamAsync(ct);
             var type = res.Content.Headers.ContentType?.ToString() ?? "application/octet-stream";
             log.LogInformation("aa: {Path} fetched from the CDN", rel);
-            return Results.Stream(new UpstreamBody(stream, res, request, client), type);
+            // Results are executed after the handler returns, so the response cannot be handed
+            // over as a live stream plus a class that owns the disposables: the framework's write
+            // callback expresses exactly that lifetime. Nothing is released before the copy
+            // finishes, and a client disconnect throws out of CopyToAsync - the usings still run,
+            // so the response/request/client cannot leak.
+            return Results.Stream(async body =>
+            {
+                using var ownedResponse = res;
+                using var ownedRequest = request;
+                using var ownedClient = client;
+                using var upstream = await res.Content.ReadAsStreamAsync(ct);
+                await upstream.CopyToAsync(body, ct);
+            }, type);
         }
         catch (Exception e) when (e is HttpRequestException or TaskCanceledException or IOException)
         {
             // A dead CDN must not take the server down with it: answer the client and move on.
             log.LogWarning("aa: upstream failed for {Url}: {Message}", url, e.Message);
             return Results.Text("upstream unavailable", "text/plain", statusCode: 502);
-        }
-    }
-
-    /// <summary>
-    /// The upstream response body, handed to the framework as-is. Results are executed after the
-    /// handler returns, so disposing the `HttpResponseMessage` there would close the connection
-    /// before a single byte reaches the client - this stream owns the response instead and
-    /// releases it once the copy is done.
-    /// </summary>
-    private sealed class UpstreamBody : Stream
-    {
-        private readonly Stream _inner;
-        private readonly IDisposable[] _owned;
-
-        public UpstreamBody(Stream inner, params IDisposable[] owned)
-        {
-            _inner = inner;
-            _owned = owned;
-        }
-
-        public override bool CanRead => true;
-        public override bool CanSeek => false;
-        public override bool CanWrite => false;
-        public override long Length => throw new NotSupportedException();
-        public override long Position
-        {
-            get => throw new NotSupportedException();
-            set => throw new NotSupportedException();
-        }
-
-        public override int Read(byte[] buffer, int offset, int count) => _inner.Read(buffer, offset, count);
-        public override Task<int> ReadAsync(byte[] buffer, int offset, int count, CancellationToken cancellationToken) =>
-            _inner.ReadAsync(buffer, offset, count, cancellationToken);
-        public override ValueTask<int> ReadAsync(Memory<byte> buffer, CancellationToken cancellationToken = default) =>
-            _inner.ReadAsync(buffer, cancellationToken);
-
-        public override void Flush() { }
-        public override long Seek(long offset, SeekOrigin origin) => throw new NotSupportedException();
-        public override void SetLength(long value) => throw new NotSupportedException();
-        public override void Write(byte[] buffer, int offset, int count) => throw new NotSupportedException();
-
-        protected override void Dispose(bool disposing)
-        {
-            if (disposing)
-            {
-                try { _inner.Dispose(); } catch (Exception) { /* the copy already failed */ }
-                foreach (var item in _owned)
-                {
-                    try { item.Dispose(); } catch (Exception) { /* same */ }
-                }
-            }
-
-            base.Dispose(disposing);
         }
     }
 

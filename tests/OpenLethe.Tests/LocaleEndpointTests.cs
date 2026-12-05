@@ -112,13 +112,30 @@ public class LocaleParsingTests
         Assert.Equal(5, value.GetProperty("id").GetInt32());
     }
 
-    // Models wrap answers in fences and chatter; the outermost braces still win.
+    // Models wrap answers in fences and chatter; the first JSON value still wins.
     [Fact]
     public void ParseJsonBody_DigsJsonOutOfProse()
     {
         var value = LocaleEndpoints.ParseJsonBody("Sure!\n```json\n{\"id\": 7}\n```\nHope that helps.");
 
         Assert.Equal(7, value.GetProperty("id").GetInt32());
+    }
+
+    // Two adjacent values used to be sliced as one brace pair and failed to parse at all.
+    [Fact]
+    public void ParseJsonBody_TakesTheFirstOfTwoAdjacentValues()
+    {
+        var value = LocaleEndpoints.ParseJsonBody("{\"id\": 1}{\"id\": 2}");
+
+        Assert.Equal(1, value.GetProperty("id").GetInt32());
+    }
+
+    [Fact]
+    public void ParseJsonBody_AcceptsFenceCommentsAndTrailingComma()
+    {
+        var value = LocaleEndpoints.ParseJsonBody("Here:\n```json\n{\"id\": 3, // the answer\n}\n```");
+
+        Assert.Equal(3, value.GetProperty("id").GetInt32());
     }
 
     [Fact]
