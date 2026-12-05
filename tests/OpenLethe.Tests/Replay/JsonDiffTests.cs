@@ -33,4 +33,18 @@ public class JsonDiffTests
         var d = JsonDiff.Compare(N("{\"a\":1}"), N("{\"a\":1,\"b\":2}"), []);
         Assert.Contains("b", d);
     }
+
+    // 1 and 1.0 serialise differently but are the same JSON number; a text compare reported a
+    // diff that only a mask could hide - and such a mask hides the real one next to it.
+    [Fact]
+    public void SameNumberDifferentText_NoDiff() =>
+        Assert.Empty(JsonDiff.Compare(N("{\"a\":1}"), N("{\"a\":1.0}"), []));
+
+    [Fact]
+    public void SameNumberDifferentText_StillDiffsWhenActuallyDifferent() =>
+        Assert.Contains("a", JsonDiff.Compare(N("{\"a\":1}"), N("{\"a\":1.5}"), []));
+
+    [Fact]
+    public void NumberAndStringWithSameText_Diff() =>
+        Assert.Contains("a", JsonDiff.Compare(N("{\"a\":1}"), N("{\"a\":\"1\"}"), []));
 }

@@ -50,8 +50,8 @@ public static class JsonDiff
                 Walk($"{path}{ArraySeg(aa[i], i)}", aa[i], ba[i], masks, diffs);
             return;
         }
-        // leaf compare (null-safe, by JSON text)
-        var sa = a?.ToJsonString(); var sb = b?.ToJsonString();
-        if (sa != sb) diffs.Add(path.Length == 0 ? "<root>" : path);
+        // leaf compare: structurally, so 1 and 1.0 are the same number even though their
+        // ToJsonString() differs (the text compare added masks that also hid real diffs)
+        if (!JsonNode.DeepEquals(a, b)) diffs.Add(path.Length == 0 ? "<root>" : path);
     }
 }
