@@ -5,7 +5,11 @@ namespace OpenLethe.Server.Handlers;
 /// The client's Addressables traffic, answered from this machine.
 ///
 /// The redirect plugin points the game's CDN requests here, so that once the launcher has run
-/// the game talks to nothing but 127.0.0.1.
+/// the game talks to nothing but 127.0.0.1. Each request carries the original CDN host as its
+/// first path segment: the CDN is three buckets - `download.` for the Addressables content,
+/// `downloadfmod.` for the FMOD patch manifest, `downloadcommon.` for the localize one - and a
+/// manifest answered from the wrong bucket is a 404, which the client reports as "the network is
+/// unstable".
 ///
 /// This route is a **miss handler**, not a cache: Unity checks its download cache before it
 /// sends anything, so a bundle the machine already carries never becomes a request at all
@@ -71,6 +75,12 @@ public static class AssetProxy
             var rel = Normalize(path);
             if (rel is null) return Results.BadRequest();
 
+            // The redirect keeps the CDN host as the first segment (see RedirectPlugin): the
+            // CDN is several buckets - `download.` for content, `downloadfmod.` for the FMOD
+            // patch manifest, `downloadcommon.` for the localize one - and replaying them all
+            // against a single host answers 404 on two of the three.
+            var origin = ResolveOrigin(TakeOrigin(ref rel), cdnBase);
+
             var name = Path.GetFileName(rel);
 
             if (Is(name, "catalog_S1.hash") || Is(name, "catalog.hash"))
@@ -106,7 +116,7 @@ public static class AssetProxy
             }
 
             trace.Record(log, rel, "cdn");
-            return await ProxyAsync(rel, ctx.Request.QueryString.Value ?? "", cdnBase, cdnHeader, http, log, ct);
+            return await ProxyAsync(rel, ctx.Request.QueryString.Value ?? "", origin, cdnHeader, http, log, ct);
         })
         // Bundles are multi-megabyte; the 15s global handler budget is not a download budget.
         .DisableRequestTimeout();
@@ -126,21 +136,24 @@ public static class AssetProxy
     }
 
     private static async Task<IResult> ProxyAsync(
-        string rel, string query, string cdnBase, string cdnHeader,
+        string rel, string query, string origin, string cdnHeader,
         IHttpClientFactory http, ILogger log, CancellationToken ct)
     {
-        var url = $"{cdnBase}/{rel}{query}";
+        var url = $"{origin}/{rel}{query}";
         try
         {
-            using var client = http.CreateClient(nameof(AssetProxy));
-            using var request = new HttpRequestMessage(HttpMethod.Get, url);
+            var client = http.CreateClient(nameof(AssetProxy));
+            var request = new HttpRequestMessage(HttpMethod.Get, url);
             if (!string.IsNullOrEmpty(cdnHeader))
                 request.Headers.TryAddWithoutValidation(CdnGateHeader, cdnHeader);
 
-            using var res = await client.SendAsync(request, HttpCompletionOption.ResponseHeadersRead, ct);
+            // Neither the response nor the client is disposed here: the body is written to the
+            // client after this method returns, so the JSON/stream has to keep the connection.
+            var res = await client.SendAsync(request, HttpCompletionOption.ResponseHeadersRead, ct);
 
             if (!res.IsSuccessStatusCode)
             {
+                var status = (int)res.StatusCode;
                 if (res.StatusCode == System.Net.HttpStatusCode.Forbidden)
                 {
                     log.LogWarning(
@@ -149,22 +162,78 @@ public static class AssetProxy
                 }
                 else
                 {
-                    log.LogWarning("aa: upstream {Status} for {Url}", (int)res.StatusCode, url);
+                    log.LogWarning("aa: upstream {Status} for {Url}", status, url);
                 }
 
-                return Results.Text($"upstream {(int)res.StatusCode}", "text/plain", statusCode: 404);
+                res.Dispose();
+                request.Dispose();
+                client.Dispose();
+                return Results.Text($"upstream {status}", "text/plain", statusCode: 404);
             }
 
             var stream = await res.Content.ReadAsStreamAsync(ct);
             var type = res.Content.Headers.ContentType?.ToString() ?? "application/octet-stream";
             log.LogInformation("aa: {Path} fetched from the CDN", rel);
-            return Results.Stream(stream, type);
+            return Results.Stream(new UpstreamBody(stream, res, request, client), type);
         }
         catch (Exception e) when (e is HttpRequestException or TaskCanceledException or IOException)
         {
             // A dead CDN must not take the server down with it: answer the client and move on.
             log.LogWarning("aa: upstream failed for {Url}: {Message}", url, e.Message);
             return Results.Text("upstream unavailable", "text/plain", statusCode: 502);
+        }
+    }
+
+    /// <summary>
+    /// The upstream response body, handed to the framework as-is. Results are executed after the
+    /// handler returns, so disposing the `HttpResponseMessage` there would close the connection
+    /// before a single byte reaches the client - this stream owns the response instead and
+    /// releases it once the copy is done.
+    /// </summary>
+    private sealed class UpstreamBody : Stream
+    {
+        private readonly Stream _inner;
+        private readonly IDisposable[] _owned;
+
+        public UpstreamBody(Stream inner, params IDisposable[] owned)
+        {
+            _inner = inner;
+            _owned = owned;
+        }
+
+        public override bool CanRead => true;
+        public override bool CanSeek => false;
+        public override bool CanWrite => false;
+        public override long Length => throw new NotSupportedException();
+        public override long Position
+        {
+            get => throw new NotSupportedException();
+            set => throw new NotSupportedException();
+        }
+
+        public override int Read(byte[] buffer, int offset, int count) => _inner.Read(buffer, offset, count);
+        public override Task<int> ReadAsync(byte[] buffer, int offset, int count, CancellationToken cancellationToken) =>
+            _inner.ReadAsync(buffer, offset, count, cancellationToken);
+        public override ValueTask<int> ReadAsync(Memory<byte> buffer, CancellationToken cancellationToken = default) =>
+            _inner.ReadAsync(buffer, cancellationToken);
+
+        public override void Flush() { }
+        public override long Seek(long offset, SeekOrigin origin) => throw new NotSupportedException();
+        public override void SetLength(long value) => throw new NotSupportedException();
+        public override void Write(byte[] buffer, int offset, int count) => throw new NotSupportedException();
+
+        protected override void Dispose(bool disposing)
+        {
+            if (disposing)
+            {
+                try { _inner.Dispose(); } catch (Exception) { /* the copy already failed */ }
+                foreach (var item in _owned)
+                {
+                    try { item.Dispose(); } catch (Exception) { /* same */ }
+                }
+            }
+
+            base.Dispose(disposing);
         }
     }
 
@@ -183,6 +252,33 @@ public static class AssetProxy
 
         return rel;
     }
+
+    /// <summary>
+    /// Splits the optional leading CDN host off the path. Only `*.limbuscompanycdn.org` is
+    /// accepted, so a crafted path cannot point the proxy at an arbitrary origin; anything else
+    /// stays part of the relative path and keeps the pre-host behaviour.
+    /// </summary>
+    private static string? TakeOrigin(ref string rel)
+    {
+        var slash = rel.IndexOf('/');
+        if (slash <= 0) return null;
+
+        var head = rel[..slash];
+        if (!head.EndsWith(".limbuscompanycdn.org", StringComparison.OrdinalIgnoreCase))
+            return null;
+
+        rel = rel[(slash + 1)..];
+        return head.ToLowerInvariant();
+    }
+
+    /// <summary>
+    /// The bucket to fetch from: an explicit host wins, except for the main bucket, which stays
+    /// overridable through `AssetCdnBase` so a mirror can still be configured.
+    /// </summary>
+    private static string ResolveOrigin(string? host, string cdnBase) =>
+        string.IsNullOrEmpty(host) || host.Equals("download.limbuscompanycdn.org", StringComparison.OrdinalIgnoreCase)
+            ? cdnBase
+            : $"https://{host}";
 
     /// One line per distinct path (the first N), so this layer can be reasoned about from the
     /// log instead of guessed: it says which route actually saw the request and how it answered.
