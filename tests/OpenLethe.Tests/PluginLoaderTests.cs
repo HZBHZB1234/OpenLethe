@@ -1,15 +1,15 @@
-using Microsoft.AspNetCore.Routing;
 using Microsoft.Extensions.Configuration;
 using Microsoft.Extensions.DependencyInjection;
 using OpenLethe.Plugins;
 
-// The plugin host's fail-soft contract: a broken plugin (bad manifest, missing entry, an
-// assembly with no IPlugin) is logged and skipped, never fatal, and a working one is given the
-// host's service collection before Build(). No plugin assembly is compiled here; the "good"
-// paths that need one are covered by PluginLoaderTests.LoadablePluginAssembly below, which uses
-// this test assembly's own IPlugin implementation.
+// The plugin host's BepInEx-style contract: every *.dll under the plugin root is scanned
+// recursively, every IPlugin inside it is instantiated, and anything that is not a usable
+// plugin (native dll, no IPlugin, a throwing ConfigureServices, a duplicated id) is logged and
+// skipped instead of taking the server down.
 public class PluginLoaderTests : IDisposable
 {
+    private const string FixtureDll = "OpenLethe.TestPlugin.dll";
+
     private readonly string _root = Path.Combine(
         Path.GetTempPath(), "openlethe-plugins-" + Guid.NewGuid().ToString("N"));
 
@@ -23,33 +23,40 @@ public class PluginLoaderTests : IDisposable
         catch (UnauthorizedAccessException) { }
     }
 
-    private string PluginDir(string name)
+    private string PluginRoot => Path.Combine(_root, "plugins");
+
+    /// The loader tests copy this dll around; the test project references the fixture project,
+    /// so it always sits next to the test assembly.
+    private static string FixtureSource => Path.Combine(AppContext.BaseDirectory, FixtureDll);
+
+    private string PlaceFixture(params string[] relativeDirectories)
     {
-        var dir = Path.Combine(_root, "plugins", name);
+        var dir = relativeDirectories.Aggregate(PluginRoot, Path.Combine);
         Directory.CreateDirectory(dir);
-        return dir;
+        var target = Path.Combine(dir, FixtureDll);
+        File.Copy(FixtureSource, target, overwrite: true);
+        return target;
     }
 
-    private PluginCatalog Load(bool enabled = true)
+    private PluginCatalog Load(ServiceCollection? services = null, bool enabled = true)
     {
         var cfg = new ConfigurationBuilder().AddInMemoryCollection(new Dictionary<string, string?>
         {
             ["Plugins:Enabled"] = enabled ? "true" : "false",
         }).Build();
-        return PluginLoader.Load(new ServiceCollection(), cfg, _root, _log.Add);
+        return PluginLoader.Load(services ?? new ServiceCollection(), cfg, _root, _log.Add);
     }
 
-    private string LogFor(string id)
+    private string LogFor(string assemblyFile)
     {
-        var path = Path.Combine(_root, "logs", "plugins", id + ".log");
+        var path = Path.Combine(_root, "logs", "plugins", assemblyFile + ".log");
         return File.Exists(path) ? File.ReadAllText(path) : "";
     }
 
     [Fact]
     public void DisabledByConfig_LoadsNothing()
     {
-        var dir = PluginDir("anything");
-        File.WriteAllText(Path.Combine(dir, "plugin.json"), """{"id":"anything","entry":"x.dll"}""");
+        PlaceFixture();
 
         var catalog = Load(enabled: false);
 
@@ -58,79 +65,124 @@ public class PluginLoaderTests : IDisposable
     }
 
     [Fact]
-    public void MissingDirectory_IsNotAnError()
+    public void MissingDirectory_IsCreated()
     {
+        Assert.False(Directory.Exists(PluginRoot));
+
         var catalog = Load();
 
         Assert.Empty(catalog.Plugins);
-        Assert.Contains(_log, l => l.Contains("does not exist"));
+        Assert.True(Directory.Exists(PluginRoot));
+        Assert.Contains(_log, l => l.Contains("created plugin directory"));
+        Assert.Contains(_log, l => l.Contains("no *.dll found"));
+    }
+
+    // The install procedure is "drop the dll in plugins/, any depth": a nested directory must
+    // still be found, and one assembly may host more than one plugin.
+    [Fact]
+    public void NestedDll_LoadsEveryPluginInTheAssembly()
+    {
+        PlaceFixture("deep", "nested");
+        var services = new ServiceCollection();
+
+        var catalog = Load(services);
+
+        Assert.Equal(new[] { "fixture-one", "fixture-two" }, catalog.Plugins.Select(p => p.Id).OrderBy(x => x).ToArray());
+        // ConfigureServices ran against the host's collection before Build().
+        Assert.Contains(services, d => d.ServiceType.Name == "FixtureMarker");
+        Assert.Contains("fixture-one: loaded from", LogFor("OpenLethe.TestPlugin.dll"));
+        Assert.Contains(_log, l => l.Contains("2 plugin(s) loaded") && l.Contains("1 dll(s) scanned"));
     }
 
     [Fact]
-    public void BadManifestJson_IsLoggedAndSkipped()
+    public void SameModTwice_KeepsOneIdAndLogsTheClash()
     {
-        var dir = PluginDir("broken");
+        PlaceFixture("copy-a");
+        PlaceFixture("copy-b");
+
+        var catalog = Load();
+
+        Assert.Equal(2, catalog.Plugins.Count);
+        Assert.Contains("duplicate plugin id", LogFor(FixtureDll));
+    }
+
+    [Fact]
+    public void ConfigureServicesThrows_IsSkipped()
+    {
+        PlaceFixture();
+
+        var catalog = Load();
+
+        Assert.DoesNotContain(catalog.Plugins, p => p.Id == "fixture-throws");
+        Assert.Contains("ConfigureServices failed", LogFor(FixtureDll));
+    }
+
+    // A dll that is not managed at all (native library, satellite or a stray file) is a normal
+    // find for a recursive scan and must not stop the other mods.
+    [Fact]
+    public void NotAManagedAssembly_IsSkipped()
+    {
+        PlaceFixture();
+        Directory.CreateDirectory(PluginRoot);
+        File.WriteAllText(Path.Combine(PluginRoot, "garbage.dll"), "definitely not a PE file");
+
+        var catalog = Load();
+
+        Assert.Equal(2, catalog.Plugins.Count);
+        Assert.Contains(_log, l => l.Contains("not a managed assembly"));
+    }
+
+    [Fact]
+    public void ManagedDllWithoutAnIPlugin_IsSkipped()
+    {
+        Directory.CreateDirectory(PluginRoot);
+        // This test assembly has no IPlugin implementation (the fixture project holds those).
+        File.Copy(Path.Combine(AppContext.BaseDirectory, "OpenLethe.Tests.dll"),
+            Path.Combine(PluginRoot, "OpenLethe.Tests.dll"), overwrite: true);
+
+        var catalog = Load();
+
+        Assert.Empty(catalog.Plugins);
+        Assert.Contains("no IPlugin implementation", LogFor("OpenLethe.Tests.dll"));
+    }
+
+    [Fact]
+    public void HostContractCopy_IsSkipped()
+    {
+        Directory.CreateDirectory(PluginRoot);
+        File.Copy(Path.Combine(AppContext.BaseDirectory, "OpenLethe.PluginHost.dll"),
+            Path.Combine(PluginRoot, "OpenLethe.PluginHost.dll"), overwrite: true);
+
+        var catalog = Load();
+
+        Assert.Empty(catalog.Plugins);
+        Assert.Contains(_log, l => l.Contains("host contract assembly"));
+    }
+
+    // The only key still read from an optional plugin.json: false disables the directory.
+    [Fact]
+    public void DisabledFolderInManifest_IsSkipped()
+    {
+        var dir = Path.Combine(PluginRoot, "off");
+        PlaceFixture("off");
+        File.WriteAllText(Path.Combine(dir, "plugin.json"), """{"id":"off","enabled":false}""");
+
+        var catalog = Load();
+
+        Assert.Empty(catalog.Plugins);
+        Assert.Contains(_log, l => l.Contains("disabled in plugin.json"));
+    }
+
+    [Fact]
+    public void BrokenManifest_OnlyWarnsAndStillLoads()
+    {
+        var dir = Path.Combine(PluginRoot, "broken");
+        PlaceFixture("broken");
         File.WriteAllText(Path.Combine(dir, "plugin.json"), "{ this is not json");
 
         var catalog = Load();
 
-        Assert.Empty(catalog.Plugins);
-        Assert.Contains("unreadable", LogFor("broken"));
-    }
-
-    [Fact]
-    public void ManifestWithoutEntry_IsSkipped()
-    {
-        var dir = PluginDir("noentry");
-        File.WriteAllText(Path.Combine(dir, "plugin.json"), """{"id":"noentry","enabled":true}""");
-
-        Assert.Empty(Load().Plugins);
-        Assert.Contains("no \"entry\"", LogFor("noentry"));
-    }
-
-    [Fact]
-    public void MissingEntryAssembly_IsSkipped()
-    {
-        var dir = PluginDir("ghost");
-        File.WriteAllText(Path.Combine(dir, "plugin.json"),
-            """{"id":"ghost","version":"1.0.0","entry":"Ghost.dll","enabled":true}""");
-
-        Assert.Empty(Load().Plugins);
-        Assert.Contains("not found", LogFor("ghost"));
-    }
-
-    [Fact]
-    public void DisabledPlugin_IsSkipped()
-    {
-        var dir = PluginDir("off");
-        File.WriteAllText(Path.Combine(dir, "plugin.json"),
-            """{"id":"off","entry":"Off.dll","enabled":false}""");
-
-        Assert.Empty(Load().Plugins);
-        Assert.Contains("disabled", LogFor("off"));
-    }
-
-    [Fact]
-    public void NoPluginJson_IsSkipped()
-    {
-        PluginDir("empty");
-
-        Assert.Empty(Load().Plugins);
-        Assert.Contains("no plugin.json", LogFor("empty"));
-    }
-
-    // A directory that holds an assembly but nothing implementing IPlugin: the loader must say
-    // so rather than throwing on reflection.
-    [Fact]
-    public void AssemblyWithoutAnIPlugin_IsSkipped()
-    {
-        var dir = PluginDir("plainlib");
-        var hostAssembly = typeof(IPlugin).Assembly.Location;
-        File.Copy(hostAssembly, Path.Combine(dir, Path.GetFileName(hostAssembly)));
-        File.WriteAllText(Path.Combine(dir, "plugin.json"),
-            $$"""{"id":"plainlib","entry":"{{Path.GetFileName(hostAssembly)}}"}""");
-
-        Assert.Empty(Load().Plugins);
-        Assert.Contains("no type implementing", LogFor("plainlib"));
+        Assert.Equal(2, catalog.Plugins.Count);
+        Assert.Contains(_log, l => l.Contains("unreadable"));
     }
 }

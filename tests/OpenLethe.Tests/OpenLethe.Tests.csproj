@@ -25,6 +25,9 @@
     <ProjectReference Include="..\..\src\OpenLethe.Server\OpenLethe.Server.csproj" />
     <ProjectReference Include="..\..\src\OpenLethe.Data\OpenLethe.Data.csproj" />
     <ProjectReference Include="..\..\src\OpenLethe.PluginHost\OpenLethe.PluginHost.csproj" />
+    <!-- A real IPlugin assembly so PluginLoaderTests can exercise the recursive scan; it lands
+         in this project's output, which is where the tests copy it from. -->
+    <ProjectReference Include="..\OpenLethe.TestPlugin\OpenLethe.TestPlugin.csproj" />
   </ItemGroup>
 
   <ItemGroup>

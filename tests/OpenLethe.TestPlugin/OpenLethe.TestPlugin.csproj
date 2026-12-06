@@ -1,0 +1,18 @@
+<Project Sdk="Microsoft.NET.Sdk">
+
+  <!-- A real plugin assembly for PluginLoaderTests: the loader scans *.dll recursively, so the
+       tests need a dll that actually implements IPlugin. Referenced by OpenLethe.Tests so it
+       lands in the test output next to OpenLethe.Tests.dll. -->
+  <PropertyGroup>
+    <TargetFramework>net9.0</TargetFramework>
+    <Nullable>enable</Nullable>
+    <ImplicitUsings>enable</ImplicitUsings>
+    <IsPackable>false</IsPackable>
+  </PropertyGroup>
+
+  <ItemGroup>
+    <FrameworkReference Include="Microsoft.AspNetCore.App" />
+    <ProjectReference Include="..\..\src\OpenLethe.PluginHost\OpenLethe.PluginHost.csproj" />
+  </ItemGroup>
+
+</Project>
