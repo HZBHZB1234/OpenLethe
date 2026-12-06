@@ -20,6 +20,18 @@
     <ProjectReference Include="..\OpenLethe.PluginHost\OpenLethe.PluginHost.csproj" />
   </ItemGroup>
 
+  <ItemGroup>
+    <!-- The package ships an empty plugin folder so "drop a dll here" works out of the box.
+         The placeholder file is not decoration: Compress-Archive drops directories that have
+         no files in them, so without it plugins/ would be missing after the zip round-trip.
+         It lives at PLUGINS-README.txt and is published *as* plugins\README.txt because the
+         repo's .gitignore ignores any plugins/ directory (runtime state). -->
+    <None Include="PLUGINS-README.txt" Link="plugins\README.txt">
+      <CopyToOutputDirectory>PreserveNewest</CopyToOutputDirectory>
+      <CopyToPublishDirectory>PreserveNewest</CopyToPublishDirectory>
+    </None>
+  </ItemGroup>
+
   <ItemGroup Condition="'$(UseUnityData)' != 'false' And Exists('$(UnityDataProject)')">
     <ProjectReference Include="$(UnityDataProject)" />
   </ItemGroup>

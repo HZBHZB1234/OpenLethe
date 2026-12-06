@@ -90,19 +90,31 @@ loopback-only:
 | `GET|POST /admin/account.json` | Same account as JSON |
 | `POST /dashboard/*` | Upstream JSON API, token now optional |
 
-## DLL plugins
+## DLL plugins (BepInEx-style: drop a dll)
 
-`plugins/<id>/plugin.json`:
-
-```json
-{ "id": "my-plugin", "version": "1.0.0", "entry": "MyPlugin.dll", "enabled": true }
+```
+plugins\                      ← shipped with the package (and created on first start)
+  MyPlugin.dll                ← the mod
+  MyPlugin.Helpers.dll        ← its private dependencies, next to it
+  limto-schemacraft\          ← sub-directories are fine, the scan is recursive
+    OpenLethe.LimtoSchemaCraft.dll
 ```
 
-The assembly implements `OpenLethe.Plugins.IPlugin` (in `src/OpenLethe.PluginHost`) and is loaded
-through a collectible `AssemblyLoadContext` with `AssemblyDependencyResolver`, before
-`builder.Build()` (so `ConfigureServices` can register services), with `MapEndpoints` called
-after. A plugin that throws — reading its manifest, loading, `ConfigureServices` or
-`MapEndpoints` — is logged to `logs/plugins/<id>.log` and skipped; the server keeps starting.
+The loader walks `<Plugins:Dir>` **recursively**, tries every `*.dll`, and instantiates every
+`OpenLethe.Plugins.IPlugin` implementation it finds (in `src/OpenLethe.PluginHost`): a collectible
+`AssemblyLoadContext` with `AssemblyDependencyResolver` per assembly, `ConfigureServices` before
+`builder.Build()` (so plugin services can be injected), `MapEndpoints` after. There is **no
+manifest to write**; a `plugin.json` with `{"enabled": false}` in a directory still disables that
+whole directory, and renaming a dll to `*.dll.disabled` skips it (it no longer matches `*.dll`).
+
+Anything unusable — a native library, an assembly without `IPlugin`, a throwing
+`ConfigureServices`, a duplicate `Id` — is written to `logs/plugins/<dll file name>.log` and
+skipped; the server keeps starting. A copy of `OpenLethe.PluginHost.dll` inside the plugin tree is
+rejected on purpose: the host's contract must stay the single copy in the process.
+
+Two rules for plugin authors: reference `OpenLethe.PluginHost` with `Private=false` (and
+`OpenLethe.Data`/`OpenLethe.Resources` with `Private=false` + `ExcludeAssets="runtime"`), so the
+host's already-loaded instances are shared. See `docs/PLAN-图式构筑服务端插件.md` §1.2.
 
 ## Tests
 

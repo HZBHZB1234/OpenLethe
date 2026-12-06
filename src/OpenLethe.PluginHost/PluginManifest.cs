@@ -2,13 +2,16 @@ using System.Text.Json;
 
 namespace OpenLethe.Plugins;
 
-/// plugins/&lt;id&gt;/plugin.json — { "id", "version", "entry", "enabled" }. Unknown keys are
-/// ignored so a plugin can carry its own metadata; a missing "enabled" means enabled.
+/// plugins/&lt;任何目录&gt;/plugin.json — an OPTIONAL file. Since the loader scans every *.dll
+/// recursively, a manifest is no longer needed to install a plugin; the only key still read is
+/// "enabled": false, which disables every plugin in that directory (an existing install's kill
+/// switch keeps working). Unknown keys are ignored so a plugin can carry its own metadata.
 public sealed class PluginManifest
 {
     public string Id { get; set; } = "";
     public string Version { get; set; } = "";
-    /// Assembly file name (or path relative to the plugin directory) holding the IPlugin.
+    /// Unused by the loader (the assembly is found by scanning its directory); kept so old
+    /// manifests still deserialize.
     public string Entry { get; set; } = "";
     public bool? Enabled { get; set; }
 

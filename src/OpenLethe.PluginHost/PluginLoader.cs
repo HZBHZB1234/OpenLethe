@@ -5,8 +5,8 @@ using Microsoft.Extensions.DependencyInjection;
 
 namespace OpenLethe.Plugins;
 
-/// Per-plugin log file: logs/plugins/&lt;id&gt;.log under the content root. Never throws - a
-/// plugin that cannot even be logged must not take the server down.
+/// Per-assembly log file: logs/plugins/&lt;assembly file name&gt;.log under the content root.
+/// Never throws - a plugin that cannot even be logged must not take the server down.
 internal sealed class PluginLog(string path, Action<string> host)
 {
     public string Path { get; } = path;
@@ -17,7 +17,7 @@ internal sealed class PluginLog(string path, Action<string> host)
         {
             var dir = System.IO.Path.GetDirectoryName(Path);
             if (!string.IsNullOrEmpty(dir)) Directory.CreateDirectory(dir);
-            File.AppendAllText(Path, $"[{DateTimeOffset.Now.ToString("yyyy-MM-dd HH:mm:ss.fff", System.Globalization.CultureInfo.InvariantCulture)}] {message}{Environment.NewLine}");
+            File.AppendAllText(Path, $"[{DateTimeOffset.Now:yyyy-MM-dd HH:mm:ss.fff}] {message}{Environment.NewLine}");
         }
         catch
         {
@@ -32,12 +32,12 @@ public sealed class LoadedPlugin
 {
     private readonly PluginLoadContext _context;
 
-    internal LoadedPlugin(string id, string directory, string assemblyPath, IPlugin instance,
+    internal LoadedPlugin(string id, string assemblyPath, IPlugin instance,
         PluginLoadContext context, PluginLog log)
     {
         Id = id;
-        Directory = directory;
         AssemblyPath = assemblyPath;
+        Directory = System.IO.Path.GetDirectoryName(assemblyPath) ?? "";
         Instance = instance;
         _context = context;
         Log = log;
@@ -91,9 +91,14 @@ public sealed class PluginCatalog : IDisposable
     }
 }
 
-/// Finds and loads plugins. Config: Plugins:Enabled (default true), Plugins:Dir (default
-/// "plugins", relative to the content root). Layout: &lt;dir&gt;/&lt;id&gt;/plugin.json + the
-/// assembly. Each directory is one plugin; a broken one is logged and skipped.
+/// Finds and loads plugins the way BepInEx loads game mods: every *.dll under the plugin root
+/// is tried, recursively, and whatever implements IPlugin inside it becomes a plugin. Dropping
+/// a dll into plugins/ (or any sub-directory of it) is the whole install procedure - and the
+/// directory is created on first start, so a fresh server package needs no manual setup.
+///
+/// Config: Plugins:Enabled (default true), Plugins:Dir (default "plugins", relative to the
+/// content root). A dll that is native, that has no IPlugin, or that throws while loading is
+/// logged and skipped - one bad mod never stops the server or the other mods.
 public static class PluginLoader
 {
     public static PluginCatalog Load(
@@ -122,17 +127,28 @@ public static class PluginLoader
             return catalog;
         }
 
-        if (!System.IO.Directory.Exists(root))
+        try
         {
-            log($"[plugin] plugin directory '{root}' does not exist; no plugins loaded");
+            if (!Directory.Exists(root))
+            {
+                // BepInEx creates its plugin folder on first start; do the same, so "drop a dll
+                // here" is true even for a server package that shipped without the directory.
+                Directory.CreateDirectory(root);
+                log($"[plugin] created plugin directory '{root}'");
+            }
+        }
+        catch (Exception e)
+        {
+            log($"[plugin] cannot create plugin directory '{root}': {e.Message}");
             return catalog;
         }
 
-        string[] dirs;
+        string[] dlls;
         try
         {
-            dirs = System.IO.Directory.EnumerateDirectories(root)
-                .OrderBy(d => d, StringComparer.OrdinalIgnoreCase).ToArray();
+            dlls = Directory.EnumerateFiles(root, "*.dll", SearchOption.AllDirectories)
+                .OrderBy(d => d, StringComparer.OrdinalIgnoreCase)
+                .ToArray();
         }
         catch (Exception e)
         {
@@ -140,136 +156,200 @@ public static class PluginLoader
             return catalog;
         }
 
-        foreach (var dir in dirs)
+        if (dlls.Length == 0)
+        {
+            log($"[plugin] no *.dll found in '{root}'; no plugins loaded");
+            return catalog;
+        }
+
+        var disabledFolders = new Dictionary<string, bool>(StringComparer.OrdinalIgnoreCase);
+        var ids = new HashSet<string>(StringComparer.Ordinal);
+
+        foreach (var dll in dlls)
         {
             // One plugin must never be able to stop the loop or the server.
             try
             {
-                LoadOne(dir, contentRoot, services, cfg, catalog, log);
+                LoadOne(dll, root, contentRoot, services, cfg, catalog, ids, disabledFolders, log);
             }
             catch (Exception e)
             {
-                log($"[plugin] '{System.IO.Path.GetFileName(dir)}' failed to load: {e}");
+                log($"[plugin] '{Relative(root, dll)}' failed to load: {e}");
             }
         }
 
-        log($"[plugin] {catalog.Plugins.Count} plugin(s) loaded from '{root}'");
+        log($"[plugin] {catalog.Plugins.Count} plugin(s) loaded from '{root}' ({dlls.Length} dll(s) scanned)");
         return catalog;
     }
 
     private static void LoadOne(
-        string dir, string contentRoot, IServiceCollection services, IConfiguration cfg,
-        PluginCatalog catalog, Action<string> log)
+        string dllPath, string root, string contentRoot, IServiceCollection services, IConfiguration cfg,
+        PluginCatalog catalog, HashSet<string> ids, Dictionary<string, bool> disabledFolders, Action<string> log)
     {
-        var dirName = System.IO.Path.GetFileName(dir);
-        var manifestPath = System.IO.Path.Combine(dir, "plugin.json");
-        var logPath = System.IO.Path.Combine(contentRoot, "logs", "plugins", SafeFileName(dirName) + ".log");
-        var pluginLog = new PluginLog(logPath, log);
+        var rel = Relative(root, dllPath);
+        var folder = System.IO.Path.GetDirectoryName(dllPath) ?? root;
 
-        if (!File.Exists(manifestPath))
+        if (IsFolderDisabled(folder, disabledFolders, log))
         {
-            pluginLog.Write($"{dirName}: no plugin.json, skipped");
+            log($"[plugin] {rel}: its directory is disabled in plugin.json, skipped");
             return;
         }
 
-        PluginManifest? manifest;
-        try
+        // The host's own contract must stay the single copy in the process (see PluginLoadContext):
+        // dropping the host dll into the plugin tree is a mistake, not a mod.
+        var fileName = System.IO.Path.GetFileName(dllPath);
+        if (fileName.Equals("OpenLethe.PluginHost.dll", StringComparison.OrdinalIgnoreCase)
+            || fileName.Equals("OpenLethe.Plugin.Abstractions.dll", StringComparison.OrdinalIgnoreCase))
         {
-            manifest = PluginManifest.Read(manifestPath);
-        }
-        catch (Exception e)
-        {
-            pluginLog.Write($"{dirName}: plugin.json is unreadable ({e.Message}), skipped");
+            log($"[plugin] {rel}: host contract assembly, skipped (keep the host's single copy)");
             return;
         }
 
-        var id = string.IsNullOrWhiteSpace(manifest?.Id) ? dirName : manifest!.Id.Trim();
-        if (manifest is null)
-        {
-            pluginLog.Write($"{dirName}: plugin.json is empty, skipped");
-            return;
-        }
-
-        if (!manifest.IsEnabled)
-        {
-            pluginLog.Write($"{id}: disabled in plugin.json, skipped");
-            return;
-        }
-
-        var entry = manifest.Entry;
-        if (string.IsNullOrWhiteSpace(entry))
-        {
-            pluginLog.Write($"{id}: plugin.json has no \"entry\" assembly, skipped");
-            return;
-        }
-
-        var assemblyPath = System.IO.Path.IsPathRooted(entry)
-            ? entry
-            : System.IO.Path.Combine(dir, entry.Replace('/', System.IO.Path.DirectorySeparatorChar));
-
-        if (!File.Exists(assemblyPath))
-        {
-            pluginLog.Write($"{id}: entry assembly '{assemblyPath}' not found, skipped");
-            return;
-        }
+        var pluginLog = new PluginLog(
+            System.IO.Path.Combine(contentRoot, "logs", "plugins", SafeFileName(fileName) + ".log"), log);
 
         PluginLoadContext context;
-        IPlugin plugin;
+        Assembly assembly;
         try
         {
-            context = new PluginLoadContext(assemblyPath);
-            var assembly = context.LoadFromAssemblyPath(assemblyPath);
-            var type = FindPluginType(assembly);
-            if (type is null)
-            {
-                pluginLog.Write($"{id}: no type implementing {nameof(IPlugin)} in '{assemblyPath}', skipped");
-                context.Unload();
-                return;
-            }
-
-            plugin = (IPlugin)Activator.CreateInstance(type)!;
+            context = new PluginLoadContext(dllPath);
+            assembly = context.LoadFromAssemblyPath(dllPath);
+        }
+        catch (BadImageFormatException)
+        {
+            // Recursive scanning necessarily walks into native libraries and satellite assemblies.
+            log($"[plugin] {rel}: not a managed assembly, skipped");
+            return;
         }
         catch (Exception e)
         {
-            pluginLog.Write($"{id}: assembly load failed ({e.Message}), skipped");
+            pluginLog.Write($"{rel}: assembly load failed ({e.Message}), skipped");
             return;
         }
 
-        if (!string.Equals(plugin.Id, id, StringComparison.Ordinal))
-            pluginLog.Write($"{id}: plugin reports Id '{plugin.Id}' (directory/manifest says '{id}')");
+        var types = SafeTypes(assembly, pluginLog, rel);
+        var pluginTypes = types
+            .Where(t => !t.IsAbstract && !t.IsInterface && !t.IsGenericTypeDefinition
+                        && typeof(IPlugin).IsAssignableFrom(t))
+            .OrderBy(t => t.FullName, StringComparer.Ordinal)
+            .ToArray();
 
-        try
+        if (pluginTypes.Length == 0)
         {
-            plugin.ConfigureServices(services, cfg);
-        }
-        catch (Exception e)
-        {
-            // Its services may be half-registered, so do not map its endpoints either.
-            pluginLog.Write($"{id}: ConfigureServices failed, plugin disabled for this run: {e}");
+            pluginLog.Write($"{rel}: no IPlugin implementation, skipped");
             context.Unload();
             return;
         }
 
-        catalog.Add(new LoadedPlugin(id, dir, assemblyPath, plugin, context, pluginLog));
-        pluginLog.Write($"{id}: loaded from '{assemblyPath}'");
-    }
-
-    private static Type? FindPluginType(Assembly assembly)
-    {
-        Type? found = null;
-        foreach (var type in assembly.GetTypes())
+        var loadedFromThisAssembly = 0;
+        foreach (var type in pluginTypes)
         {
-            if (type.IsAbstract || type.IsInterface) continue;
-            if (!typeof(IPlugin).IsAssignableFrom(type)) continue;
-            if (found is not null)
-                throw new InvalidOperationException(
-                    "more than one IPlugin implementation in the assembly: " + found.FullName + ", " + type.FullName);
-            found = type;
+            IPlugin plugin;
+            try
+            {
+                plugin = (IPlugin)Activator.CreateInstance(type)!;
+            }
+            catch (Exception e)
+            {
+                pluginLog.Write($"{rel}: {type.FullName} cannot be constructed ({e.Message}), skipped");
+                continue;
+            }
+
+            var id = string.IsNullOrWhiteSpace(plugin.Id) ? type.FullName ?? fileName : plugin.Id.Trim();
+            if (!ids.Add(id))
+            {
+                pluginLog.Write($"{rel}: duplicate plugin id '{id}' ({type.FullName}), skipped");
+                continue;
+            }
+
+            try
+            {
+                plugin.ConfigureServices(services, cfg);
+            }
+            catch (Exception e)
+            {
+                // Its services may be half-registered, so do not map its endpoints either.
+                pluginLog.Write($"{id}: ConfigureServices failed, plugin disabled for this run: {e}");
+                ids.Remove(id);
+                continue;
+            }
+
+            catalog.Add(new LoadedPlugin(id, dllPath, plugin, context, pluginLog));
+            pluginLog.Write($"{id}: loaded from '{dllPath}'");
+            loadedFromThisAssembly++;
         }
-        return found;
+
+        // Nothing in this assembly became a plugin: forget it instead of pinning it for the run.
+        if (loadedFromThisAssembly == 0) context.Unload();
     }
 
-    /// The id becomes a file name; keep it inside the log directory whatever the manifest says.
+    /// <summary>
+    /// Type listing that survives a partially loadable assembly: dependencies a mod forgot to
+    /// ship make GetTypes() throw, but the types it could load are still worth trying.
+    /// </summary>
+    private static Type[] SafeTypes(Assembly assembly, PluginLog log, string rel)
+    {
+        try
+        {
+            return assembly.GetTypes();
+        }
+        catch (ReflectionTypeLoadException e)
+        {
+            var problems = e.LoaderExceptions
+                .Where(x => x is not null)
+                .Select(x => x!.Message)
+                .Distinct()
+                .Take(5);
+            log.Write($"{rel}: some types could not be inspected ({string.Join(" | ", problems)})");
+            return e.Types.Where(t => t is not null).ToArray()!;
+        }
+        catch (Exception e)
+        {
+            log.Write($"{rel}: type inspection failed ({e.Message}), skipped");
+            return Array.Empty<Type>();
+        }
+    }
+
+    /// <summary>
+    /// The only key still honoured from an optional plugin.json next to the dll: "enabled": false
+    /// disables every plugin in that directory, which keeps an existing install's kill switch
+    /// working without making a manifest mandatory.
+    /// </summary>
+    private static bool IsFolderDisabled(string folder, Dictionary<string, bool> cache, Action<string> log)
+    {
+        if (cache.TryGetValue(folder, out var disabled)) return disabled;
+
+        disabled = false;
+        var manifest = System.IO.Path.Combine(folder, "plugin.json");
+        if (File.Exists(manifest))
+        {
+            try
+            {
+                disabled = !(PluginManifest.Read(manifest)?.IsEnabled ?? true);
+            }
+            catch (Exception e)
+            {
+                log($"[plugin] {manifest}: unreadable ({e.Message}), treating the directory as enabled");
+            }
+        }
+
+        cache[folder] = disabled;
+        return disabled;
+    }
+
+    private static string Relative(string root, string path)
+    {
+        try
+        {
+            return System.IO.Path.GetRelativePath(root, path);
+        }
+        catch
+        {
+            return path;
+        }
+    }
+
+    /// The assembly name becomes a file name; keep it inside the log directory whatever it is.
     private static string SafeFileName(string name)
     {
         var invalid = System.IO.Path.GetInvalidFileNameChars();
