@@ -159,8 +159,7 @@ public static class AdminPanel
 
     // --- state -----------------------------------------------------------------
 
-    private static UserInfo ReadUserInfo(Account account) =>
-        AccountFields.Get<UserInfo>(account.UserInfo) ?? AccountDefaults.DefaultUserInfo();
+    private static UserInfo ReadUserInfo(Account account) => AccountDefaults.DeriveUserInfo(account);
 
     private static List<AcquiredFromLostGlobalPieces> ReadItems(Account account) =>
         AccountFields.Get<List<AcquiredFromLostGlobalPieces>>(account.ItemList) is { Count: > 0 } stored
@@ -257,7 +256,9 @@ public static class AdminPanel
 
         sb.Append($"<h1>OpenLethe — local account</h1><p class=\"sub\">Single-player server, loopback only. ")
           .Append("Account <code>").Append(E(account.Username)).Append("</code>, in-game id ")
-          .Append(account.IngameId).Append(". Local user id <code>").Append(E(local.Id)).Append("</code>.</p>");
+          .Append(account.IngameId).Append(". Local user id <code>").Append(E(local.Id)).Append("</code>.")
+          .Append("</p><p class=\"sub\">The visual save editor lives at <a href=\"/dashboard\">/dashboard</a> ")
+          .Append("(identities, E.G.O, save state, and the same account fields as below).</p>");
 
         if (notice is not null)
             sb.Append("<div class=\"ok\">Saved (").Append(E(notice)).Append(").</div>");

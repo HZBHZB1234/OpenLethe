@@ -1,0 +1,45 @@
+<!DOCTYPE html>
+<html lang="zh-Hans">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>OpenLethe — 存档面板</title>
+<meta name="robots" content="noindex">
+<link rel="stylesheet" href="/dashboard/assets/app.css">
+</head>
+<body>
+<header class="topbar">
+  <div class="topbar-inner">
+    <a class="brand" href="/dashboard" data-link>
+      <span class="brand-mark" aria-hidden="true"></span>
+      <span class="brand-text">OpenLethe</span>
+      <span class="brand-sub">save editor</span>
+    </a>
+    <nav class="nav" aria-label="页面">
+      <a href="/dashboard" data-link data-page="identities">人格</a>
+      <a href="/dashboard/egos" data-link data-page="egos">E.G.O</a>
+      <a href="/dashboard/save" data-link data-page="save">存档</a>
+      <a href="/dashboard/items" data-link data-page="items">物品与账号</a>
+    </nav>
+    <div class="topbar-tools">
+      <label class="switch" title="从 img.kusoge.xyz 载入立绘；离线时自动降级为文字">
+        <input type="checkbox" id="opt-art" checked> 立绘
+      </label>
+      <button type="button" class="lang" id="opt-lang" aria-label="切换语言">EN</button>
+    </div>
+  </div>
+</header>
+
+<main id="view" aria-live="polite">
+  <p class="loading">载入中…</p>
+</main>
+
+<div id="toasts" class="toasts" aria-live="assertive"></div>
+
+<noscript>
+  <p class="loading">这个面板需要 JavaScript。纯 HTML 兜底页面在 <a href="/admin">/admin</a>。</p>
+</noscript>
+
+<script type="module" src="/dashboard/assets/app.js"></script>
+</body>
+</html>

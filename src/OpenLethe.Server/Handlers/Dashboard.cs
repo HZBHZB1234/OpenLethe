@@ -34,7 +34,7 @@ public static class DashboardEndpoints
             derive: AccountDefaults.DerivePersonalities);
 
         MapColumn<UserInfo>(app, "/dashboard/userinfo", "/dashboard/userinfo/update", "userInfo", wrap: false,
-            a => a.UserInfo, (a, v) => a.UserInfo = v);
+            a => a.UserInfo, (a, v) => a.UserInfo = v, derive: AccountDefaults.DeriveUserInfo);
 
         MapColumn<MirrorOriginSaveInfo>(app, "/dashboard/md/get", "/dashboard/md/update", "saveInfo", wrap: false,
             a => a.MdSaveInfo, (a, v) => a.MdSaveInfo = v);
@@ -118,6 +118,27 @@ public static class DashboardEndpoints
             }
 
             return Task.FromResult(Json(byId.Values.ToList()));
+        }));
+
+        // Fork-only addition, same shape as the identity table above: the official E.G.O page can
+        // only print raw ego ids because upstream never exposed their names. EN_Egos.json has them,
+        // so hand them to the editor the same way the identity list gets its titles.
+        app.MapPost("/dashboard/egos/localize", Route((_, _, _) =>
+        {
+            var egos = StaticData.GetLocalizeList<EgoLocalizeFormat>("en/EN_Egos.json")
+                .Select(ego =>
+                {
+                    var sinnerId = (ego.id / 100) % 100;
+                    return new EgoLocalizeFormat
+                    {
+                        id = ego.id,
+                        name = ego.name,
+                        sinner_id = sinnerId,
+                        sinner = sinnerId >= 1 && sinnerId <= Sinners.Length ? Sinners[sinnerId - 1] : "",
+                    };
+                })
+                .ToList();
+            return Task.FromResult(Json(egos));
         }));
 
         // Hands the browser-side token the game will use. Upstream minted a short-lived
@@ -316,5 +337,15 @@ public static class DashboardEndpoints
         public string name = "";
         public long sinner_id;
         public bool custom;
+    }
+
+    /// Fork-only: EN_Egos.json only carries id/name/desc, so `sinner` is filled from the shipped
+    /// sinner table on the way out instead of being parsed back out of the description text.
+    private sealed class EgoLocalizeFormat
+    {
+        public long id;
+        public string name = "";
+        public long sinner_id;
+        public string sinner = "";
     }
 }

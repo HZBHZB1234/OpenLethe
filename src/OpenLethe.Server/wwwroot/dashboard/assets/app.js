@@ -1,0 +1,1025 @@
+/* OpenLethe save editor - a zero-dependency single-page app over the server's /dashboard and
+ * /admin JSON APIs.
+ *
+ * Why hand-written instead of a framework: the whole thing ships inside the server package and
+ * has to work on a machine that may never see the internet. Every behaviour below maps 1:1 to
+ * one HTTP call, so the official dashboard's logic is reproduced without its toolchain.
+ *
+ * Two conventions worth knowing before editing:
+ *   1. Every write is "read the current value, patch it locally, send the whole thing back".
+ *      /dashboard/userinfo is a whole-column replace - sending a delta blanks every other field.
+ *   2. The server ignores the `token` field the upstream front end sends. Single account, no auth.
+ */
+
+const LANGS = ['zh', 'en'];
+
+// --- strings -----------------------------------------------------------------
+
+const STRINGS = {
+  zh: {
+    'nav.identities': '人格',
+    'nav.egos': 'E.G.O',
+    'nav.save': '存档',
+    'nav.items': '物品与账号',
+
+    'eyebrow': '你的存档',
+    'save': '保存改动',
+    'saving': '保存中…',
+    'saved': '已保存。',
+    'load': '读取',
+    'update': '写入',
+    'format': '格式化',
+    'loading': '载入中…',
+
+    'identities.title': '人格',
+    'identities.desc': '设置每个人格的等级与同步阶段，然后保存。',
+    'identities.setAll': '批量设为等级',
+    'identities.apply': '应用',
+    'identities.customOnly': '只看自定义人格',
+    'identities.hint': '改完要进游戏？打开设置，随便输入一个兑换码即可刷新等级。',
+    'identities.fail': '读取人格失败。',
+    'identities.saveFail': '保存失败。',
+
+    'egos.title': 'E.G.O',
+    'egos.desc': '设置每个 E.G.O 的同步阶段，然后保存。',
+    'egos.fail': '读取 E.G.O 失败。',
+
+    'sinner': '罪人',
+    'all': '全部',
+    'level': '等级',
+    'uptie': '同步',
+
+    'save.title': '存档',
+    'save.desc': '你的游戏内档案，以及重置游戏状态的工具。',
+    'profile': '档案',
+    'uid': '游戏内 ID',
+    'name': '名称',
+    'stamina': '体力',
+    'exp': '经验',
+    'profileFail': '读取档案失败。',
+    'uidTaken': '这个游戏内 ID 已被占用。',
+    'resets': '重置',
+    'resetsDesc': '卡住了？在这里重置地牢存档与章节状态。',
+    'resetDungeon': '重置地牢存档',
+    'resetChapter': '重置章节状态',
+    'resetToCompleted': '直接设为已通关',
+    'dungeonResetOk': '地牢存档已重置。',
+    'dungeonResetFail': '重置地牢存档失败。',
+    'chapterResetOk': '章节状态已重置。',
+    'chapterResetFail': '重置章节状态失败。',
+    'debug': '调试',
+    'debugDesc': '给开发者用的状态编辑器。改错会坏档，进游戏前请先备份。',
+    'adv.md': '镜牢当前存档。除非你清楚自己在做什么，否则不要动。',
+    'adv.story': '剧情地牢存档。谨慎修改，可能影响游戏状态。',
+    'adv.storymd': '剧情镜牢存档。谨慎修改，可能影响游戏状态。',
+    'adv.railway': '折射铁道存档。谨慎修改，可能影响游戏状态。',
+    'mdState': '镜牢状态',
+    'storyState': '剧情地牢状态',
+    'storyMdState': '剧情镜牢状态',
+    'railwayState': '折射铁道状态',
+    'fetchFail': '读取失败。',
+    'updateOk': '已写入。',
+    'updateFail': '写入失败。',
+    'badJson': '不是合法的 JSON。',
+    'emptyState': '（空）',
+
+    'items.title': '物品与账号',
+    'items.desc': '本地账号的名称、等级、体力与货币物品；也可以一键满级或全解锁。',
+    'account': '账号',
+    'items.items': '物品',
+    'itemId': '物品 ID',
+    'itemAmount': '数量',
+    'addRow': '添加一行',
+    'remove': '删除',
+    'saveAccount': '保存账号',
+    'accountFail': '读取账号失败。',
+    'accountOk': '账号已保存。',
+    'bulk': '批量操作',
+    'bulkDesc': '直接改写存档，不可撤销。',
+    'maxLevel': '一键满级',
+    'unlockAll': '全部解锁',
+    'maxLevelOk': '等级已拉满。',
+    'unlockAllOk': '已全部解锁。',
+    'bulkFail': '批量操作失败。',
+    'confirmMaxLevel': '把所有账号等级与人格等级拉到上限？',
+    'confirmUnlockAll': '解锁全部 E.G.O 与人格（同步 4）？',
+    'itemsHint': '2 = 狂气，11 = 恩凯法隆模块。留空物品 ID 的行会被忽略。',
+    'adminFallback': '纯 HTML 兜底页：',
+    'fatal': '出错了。',
+  },
+  en: {
+    'nav.identities': 'Identities',
+    'nav.egos': 'E.G.O',
+    'nav.save': 'Save info',
+    'nav.items': 'Items & account',
+
+    'eyebrow': 'Your save',
+    'save': 'Save changes',
+    'saving': 'Saving…',
+    'saved': 'Saved.',
+    'load': 'Fetch',
+    'update': 'Update',
+    'format': 'Format',
+    'loading': 'Loading…',
+
+    'identities.title': 'Identities',
+    'identities.desc': 'Set the level and uptie for each identity, then save.',
+    'identities.setAll': 'Set all to level',
+    'identities.apply': 'Apply',
+    'identities.customOnly': 'Custom identities only',
+    'identities.hint': 'In game? Open settings and enter any coupon code to refresh your levels.',
+    'identities.fail': 'Failed to load your identities.',
+    'identities.saveFail': 'Failed to save. Try again.',
+
+    'egos.title': 'E.G.O',
+    'egos.desc': 'Set the uptie for each E.G.O, then save.',
+    'egos.fail': 'Failed to load E.G.O.',
+
+    'sinner': 'Sinner',
+    'all': 'All',
+    'level': 'Level',
+    'uptie': 'Uptie',
+
+    'save.title': 'Save info',
+    'save.desc': 'Your in-game profile, and tools to reset game state.',
+    'profile': 'Profile',
+    'uid': 'Uid',
+    'name': 'Name',
+    'stamina': 'Stamina',
+    'exp': 'Exp',
+    'profileFail': 'Failed to load your profile.',
+    'uidTaken': 'That in-game id is already taken.',
+    'resets': 'Resets',
+    'resetsDesc': 'Having trouble? Reset your dungeon information here.',
+    'resetDungeon': 'Reset Dungeon Save Info',
+    'resetChapter': 'Reset Chapter State',
+    'resetToCompleted': 'Reset to completed state',
+    'dungeonResetOk': 'Dungeon save info successfully reset!',
+    'dungeonResetFail': 'Failed to reset dungeon save info. Please try again.',
+    'chapterResetOk': 'Chapter state reset successfully!',
+    'chapterResetFail': 'Failed to reset chapter state. Please try again.',
+    'debug': 'Debug',
+    'debugDesc': 'State editors for the developers. Changes here can break your save.',
+    'adv.md': 'Mirror Dungeon state debugger. Do not use it unless you know what you are doing.',
+    'adv.story': 'Story Dungeon state editor. Use with caution as it may affect your game state.',
+    'adv.storymd': 'Story Mirror Dungeon state editor. Use with caution as it may affect your game state.',
+    'adv.railway': 'Refraction Railway state editor. Use with caution as it may affect your game state.',
+    'mdState': 'Mirror Dungeon State',
+    'storyState': 'Story Dungeon State',
+    'storyMdState': 'Story Mirror Dungeon State',
+    'railwayState': 'Refraction Railway State',
+    'fetchFail': 'Failed to fetch state.',
+    'updateOk': 'State updated.',
+    'updateFail': 'Failed to update state.',
+    'badJson': 'That is not valid JSON.',
+    'emptyState': '(empty)',
+
+    'items.title': 'Items & account',
+    'items.desc': 'Name, level, stamina and currency of the local account. Bulk actions below.',
+    'account': 'Account',
+    'items.items': 'Items',
+    'itemId': 'Item id',
+    'itemAmount': 'Amount',
+    'addRow': 'Add row',
+    'remove': 'Remove',
+    'saveAccount': 'Save account',
+    'accountFail': 'Failed to load the account.',
+    'accountOk': 'Account saved.',
+    'bulk': 'Bulk actions',
+    'bulkDesc': 'These rewrite the save directly and cannot be undone.',
+    'maxLevel': 'Max level',
+    'unlockAll': 'Unlock all',
+    'maxLevelOk': 'Levels maxed.',
+    'unlockAllOk': 'Everything unlocked.',
+    'bulkFail': 'Bulk action failed.',
+    'confirmMaxLevel': 'Push account and identity levels to the cap?',
+    'confirmUnlockAll': 'Unlock every E.G.O and identity at uptie 4?',
+    'itemsHint': '2 = Lunacy, 11 = Enkap modules. Rows with a blank item id are ignored.',
+    'adminFallback': 'Plain HTML fallback: ',
+    'fatal': 'Something went wrong.',
+  },
+};
+
+let LANG = localStorage.getItem('ol.lang');
+if (!LANGS.includes(LANG)) LANG = 'zh';
+
+const t = (key) => STRINGS[LANG]?.[key] ?? STRINGS.en[key] ?? key;
+
+// --- dom helpers --------------------------------------------------------------
+
+function h(tag, props, ...kids) {
+  const node = document.createElement(tag);
+  for (const [key, value] of Object.entries(props ?? {})) {
+    if (value === null || value === undefined || value === false) continue;
+    if (key === 'class') node.className = value;
+    else if (key === 'text') node.textContent = value;
+    else if (key === 'value') node.value = value;
+    else if (key === 'checked' || key === 'disabled' || key === 'selected') node[key] = Boolean(value);
+    else if (key.startsWith('on') && typeof value === 'function') node.addEventListener(key.slice(2).toLowerCase(), value);
+    else node.setAttribute(key, value === true ? '' : String(value));
+  }
+  for (const kid of kids.flat(Infinity)) {
+    if (kid === null || kid === undefined || kid === false) continue;
+    node.append(kid instanceof Node ? kid : document.createTextNode(String(kid)));
+  }
+  return node;
+}
+
+const view = document.getElementById('view');
+
+function mount(...nodes) {
+  view.replaceChildren(...nodes.flat(Infinity).filter(Boolean));
+  window.scrollTo({ top: 0 });
+}
+
+// --- http ---------------------------------------------------------------------
+
+async function request(method, path, body) {
+  const init = { method, headers: {} };
+  if (body !== undefined) {
+    init.headers['Content-Type'] = 'application/json';
+    init.body = JSON.stringify(body);
+  }
+  const res = await fetch(path, init);
+  const text = await res.text();
+  if (!res.ok) throw new HttpError(res.status, text);
+  return text ? JSON.parse(text) : null;
+}
+
+class HttpError extends Error {
+  constructor(status, text) {
+    super(text || `HTTP ${status}`);
+    this.status = status;
+  }
+}
+
+const api = {
+  get: (path) => request('GET', path),
+  post: (path, body = {}) => request('POST', path, body),
+};
+
+// --- feedback -----------------------------------------------------------------
+
+function toast(message, kind = '') {
+  const host = document.getElementById('toasts');
+  const node = h('div', { class: `toast ${kind}`.trim(), role: 'status' }, message);
+  host.append(node);
+  setTimeout(() => node.remove(), kind === 'err' ? 9000 : 4500);
+}
+
+function fail(error) {
+  toast(error instanceof HttpError ? `${error.status}: ${error.message}` : String(error?.message ?? error), 'err');
+}
+
+/** Runs `work` with the button disabled and its label swapped, which is the only spinner this
+ *  app needs. Always restores the label, even when the work throws. */
+async function busy(button, label, work) {
+  const original = button.textContent;
+  button.disabled = true;
+  button.textContent = label;
+  try {
+    return await work();
+  } finally {
+    button.disabled = false;
+    button.textContent = original;
+  }
+}
+
+// --- shared chrome ------------------------------------------------------------
+
+function hero({ title, desc, action }) {
+  return h('header', { class: 'hero' },
+    h('div', { class: 'hero-inner' },
+      h('div', null,
+        h('p', { class: 'eyebrow' }, t('eyebrow')),
+        h('h1', null, title),
+        desc && h('p', { class: 'desc' }, desc)),
+      action));
+}
+
+/** Two-column section: a heading rail on the left, the controls on the right. */
+function section({ title, desc }, ...body) {
+  return h('section', { class: 'sect' },
+    h('div', { class: 'sect-head' },
+      h('h2', null, title),
+      desc && h('p', null, desc)),
+    h('div', { class: 'sect-body' }, ...body));
+}
+
+function numberInput({ value, onInput, label, narrow }) {
+  const input = h('input', {
+    class: narrow ? 'input narrow' : 'input',
+    type: 'number',
+    inputmode: 'numeric',
+    value: String(value ?? 0),
+    oninput: (event) => onInput(Number(event.target.value || 0)),
+  });
+  return label
+    ? h('label', { class: 'field' }, h('span', { class: 'field-label' }, label), input)
+    : input;
+}
+
+function textInput({ value, name, type = 'text', onInput }) {
+  return h('input', {
+    class: 'input',
+    type,
+    name,
+    value: value === undefined || value === null ? '' : String(value),
+    oninput: (event) => onInput(event.target.value),
+  });
+}
+
+// --- artwork ------------------------------------------------------------------
+
+const SHOW_ART_DEFAULT = true;
+
+function art(primaryUrl, fallbackText, { cover = 'top center', retryUrl = null } = {}) {
+  const host = h('div', { class: 'tile-art' });
+  const fallback = () => host.replaceChildren(h('span', { class: 'fallback' }, fallbackText));
+
+  if (!showArt()) {
+    fallback();
+    return host;
+  }
+
+  const img = h('img', {
+    src: primaryUrl,
+    alt: '',
+    loading: 'lazy',
+    decoding: 'async',
+    style: `object-position:${cover}`,
+  });
+
+  let retried = false;
+  // The artwork host is a third party: on an offline or filtered network the request can hang
+  // instead of failing, which would leave a permanently empty frame. Give it a deadline.
+  let deadline = 0;
+  const arm = () => {
+    clearTimeout(deadline);
+    deadline = setTimeout(() => {
+      if (!img.complete || img.naturalWidth === 0) recover();
+    }, 8000);
+  };
+
+  const recover = () => {
+    if (!retried && retryUrl) {
+      retried = true;
+      img.src = retryUrl;
+      arm();
+      return;
+    }
+    fallback();
+  };
+
+  img.addEventListener('error', recover);
+  img.addEventListener('load', () => clearTimeout(deadline), { once: true });
+  arm();
+
+  host.append(img);
+  return host;
+}
+
+function showArt() {
+  return localStorage.getItem('ol.art') !== '0';
+}
+
+// --- page: identities ---------------------------------------------------------
+
+const gacksungIllust = (id) => (id % 100 === 1 ? 'normal' : 'gacksung');
+
+async function pageIdentities() {
+  document.title = 'OpenLethe — ' + t('identities.title');
+
+  const saveButton = h('button', { class: 'btn', type: 'button', onclick: save }, t('save'));
+
+  let rows = [];
+  let localized = new Map();
+  let sinner = null;
+  let customOnly = false;
+  let status = null; // null | {kind, text}
+
+  const listHost = h('ul', { class: 'cards' });
+  const navHost = h('nav', { class: 'sinner-nav', 'aria-label': t('sinner') });
+  const statusNode = h('p', { class: 'status' });
+
+  const setAll = numberInput({ value: 55, onInput: (v) => { setAllLevel = v; } });
+  let setAllLevel = 55;
+
+  mount(
+    hero({ title: t('identities.title'), desc: t('identities.desc'), action: saveButton }),
+    h('div', { class: 'page' },
+      h('div', { class: 'toolbar' },
+        h('div', { class: 'field' },
+          h('span', { class: 'field-label' }, t('identities.setAll')),
+          h('div', { class: 'btn-row' },
+            setAll,
+            h('button', {
+              class: 'btn btn-ghost', type: 'button',
+              onclick: () => { rows = rows.map((r) => ({ ...r, level: setAllLevel })); paint(); },
+            }, t('identities.apply')))),
+        h('label', { class: 'check' },
+          h('input', {
+            type: 'checkbox',
+            onchange: (e) => { customOnly = e.target.checked; paint(); },
+          }),
+          t('identities.customOnly')),
+        h('div', { class: 'grow' }, statusNode)),
+      h('div', { class: 'split' }, navHost, listHost)));
+
+  function setStatus(kind, text) {
+    status = text ? { kind, text } : null;
+    paintStatus();
+  }
+
+  function paintStatus() {
+    statusNode.className = `status ${status?.kind ?? ''}`.trim();
+    statusNode.replaceChildren(
+      h('span', { class: 'dot', 'aria-hidden': 'true' }),
+      status ? status.text : t('identities.hint'));
+  }
+
+  function sinners() {
+    const byId = new Map();
+    for (const row of rows) {
+      if (row.sinner_id === undefined || row.sinner_id === null) continue;
+      if (!byId.has(row.sinner_id)) byId.set(row.sinner_id, row.name || `#${row.sinner_id}`);
+    }
+    return [...byId.entries()].sort((a, b) => a[0] - b[0]);
+  }
+
+  function paintNav() {
+    // Spread the buttons: replaceChildren takes nodes, and a nested array becomes its join().
+    navHost.replaceChildren(
+      h('span', { class: 'field-label' }, t('sinner')),
+      h('button', {
+        type: 'button', 'aria-pressed': String(sinner === null),
+        onclick: () => { sinner = null; paint(); },
+      }, t('all')),
+      ...sinners().map(([id, name]) => h('button', {
+        type: 'button',
+        'aria-pressed': String(sinner === id),
+        onclick: () => { sinner = sinner === id ? null : id; paint(); },
+      }, name)));
+  }
+
+  function visible() {
+    return rows.filter((row) => {
+      if (sinner !== null && row.sinner_id !== sinner) return false;
+      if (customOnly && !row.custom) return false;
+      return true;
+    });
+  }
+
+  function paint() {
+    paintNav();
+    const shown = visible();
+    listHost.replaceChildren(...shown.map(tileOf));
+    if (shown.length === 0) {
+      listHost.replaceChildren(h('li', { class: 'hint' }, '—'));
+    }
+  }
+
+  function tileOf(row) {
+    return h('li', { class: 'tile' },
+      art(`https://img.kusoge.xyz/limbus/img/profile/${row.personality_id}_${gacksungIllust(row.personality_id)}_info.png`,
+        row.name || String(row.personality_id)),
+      h('h3', null, row.title || String(row.personality_id)),
+      h('div', { class: 'fields' },
+        numberInput({
+          label: t('level'), value: row.level,
+          onInput: (v) => { row.level = v; },
+        }),
+        numberInput({
+          label: t('uptie'), value: row.gacksung,
+          onInput: (v) => { row.gacksung = v; },
+        })));
+  }
+
+  async function save() {
+    if (rows.length === 0) return;
+    try {
+      await busy(saveButton, t('saving'), async () => {
+        // The server merges by personality_id, so sending the untouched rows is fine and keeps
+        // identities hidden by the current filter from being dropped.
+        const result = await api.post('/dashboard/personalities/update', {
+          list: rows.map((row) => ({ ...row, level: Number(row.level), gacksung: Number(row.gacksung) })),
+        });
+        rows = join(result?.list ?? rows);
+        setStatus('ok', `${t('saved')} ${t('identities.hint')}`);
+        paint();
+      });
+    } catch (error) {
+      setStatus('err', t('identities.saveFail'));
+      fail(error);
+    }
+  }
+
+  /** Mirrors the official client: personalities joined with the localisation table by id.
+   *  Unlike the official client, an identity missing from that table is kept (with its raw id as
+   *  the title) instead of being dropped - silently hiding rows we can still edit is worse. */
+  function join(list) {
+    return (list ?? []).map((row) => {
+      const loc = localized.get(row.personality_id);
+      return {
+        ...row,
+        title: loc?.title ?? '',
+        name: loc?.name ?? '',
+        sinner_id: loc?.sinner_id ?? Math.trunc(row.personality_id / 100) % 100,
+        custom: loc?.custom === true,
+      };
+    });
+  }
+
+  async function load() {
+    paintStatus();
+    try {
+      const [personalities, localize] = await Promise.all([
+        api.post('/dashboard/personalities'),
+        api.post('/dashboard/personalities/localize'),
+      ]);
+      localized = new Map((localize ?? []).map((entry) => [entry.id, entry]));
+      rows = join(personalities?.list ?? []);
+      paint();
+    } catch (error) {
+      setStatus('err', t('identities.fail'));
+      fail(error);
+    }
+  }
+
+  await load();
+}
+
+// --- page: egos ---------------------------------------------------------------
+
+async function pageEgos() {
+  document.title = 'OpenLethe — ' + t('egos.title');
+
+  const saveButton = h('button', { class: 'btn', type: 'button', onclick: save }, t('save'));
+  const listHost = h('ul', { class: 'cards' });
+  let rows = [];
+  let names = new Map();
+
+  mount(
+    hero({ title: t('egos.title'), desc: t('egos.desc'), action: saveButton }),
+    h('div', { class: 'page' }, h('div', { class: 'split' }, listHost)));
+
+  /// The update response is the stored column - ids and uptie only. Re-join the names onto it,
+  /// otherwise every card turns into "#20101" the moment the user saves.
+  function applyNames(list) {
+    return (list ?? []).map((row) => {
+      const named = names.get(row.ego_id);
+      return { ...row, name: named?.name ?? '', sinner: named?.sinner ?? '' };
+    });
+  }
+
+  function paint() {
+    listHost.replaceChildren(...rows.map(tileOf));
+  }
+
+  function tileOf(row) {
+    const label = row.name || `#${row.ego_id}`;
+    return h('li', { class: 'tile' },
+      // The artwork host serves .png; its .webp sibling 404s (the official page still asks for
+      // .webp, which is why it shows empty frames). Fall back to .webp in case that ever flips.
+      art(`https://img.kusoge.xyz/limbus/img/ego/${row.ego_id}_cg.png`, label,
+        { cover: 'center', retryUrl: `https://img.kusoge.xyz/limbus/img/ego/${row.ego_id}_cg.webp` }),
+      h('h3', null, label),
+      h('p', { class: 'meta' }, `#${row.ego_id}`, row.sinner ? ` · ${row.sinner}` : ''),
+      h('div', { class: 'fields single' },
+        numberInput({ label: t('uptie'), value: row.gacksung, onInput: (v) => { row.gacksung = v; } })));
+  }
+
+  async function save() {
+    if (rows.length === 0) return;
+    try {
+      await busy(saveButton, t('saving'), async () => {
+        const result = await api.post('/dashboard/egos/update', {
+          list: rows.map((row) => ({ ...row, gacksung: Number(row.gacksung) })),
+        });
+        rows = result?.list ? applyNames(result.list) : rows;
+        toast(t('saved'), 'ok');
+        paint();
+      });
+    } catch (error) {
+      fail(error);
+    }
+  }
+
+  try {
+    const [egos, localized] = await Promise.all([
+      api.post('/dashboard/egos'),
+      api.post('/dashboard/egos/localize').catch(() => []), // fork-only; older servers lack it
+    ]);
+    names = new Map((localized ?? []).map((entry) => [entry.id, entry]));
+    rows = applyNames(egos?.list);
+    paint();
+  } catch (error) {
+    fail(error);
+    mount(hero({ title: t('egos.title'), desc: t('egos.desc') }), h('div', { class: 'page' }, h('p', { class: 'hint' }, t('egos.fail'))));
+  }
+}
+
+// --- page: save info ----------------------------------------------------------
+
+async function pageSave() {
+  document.title = 'OpenLethe — ' + t('save.title');
+
+  // Profile state: userinfo is one opaque blob, so it is fetched whole and sent back whole.
+  let userInfo = null;
+  let ingameId = 1;
+  let accountName = '';
+
+  const uidInput = h('input', { class: 'input narrow', type: 'number', inputmode: 'numeric', value: '1' });
+  const levelInput = h('input', { class: 'input narrow', type: 'number', inputmode: 'numeric' });
+  const staminaInput = h('input', { class: 'input narrow', type: 'number', inputmode: 'numeric' });
+  const expInput = h('input', { class: 'input narrow', type: 'number', inputmode: 'numeric' });
+
+  const uidSave = h('button', { class: 'btn', type: 'button', onclick: saveUid }, t('save'));
+  const profileSave = h('button', { class: 'btn', type: 'button', onclick: saveProfile }, t('save'));
+
+  // Built once and re-filled: the account name arrives from a second request, after the page is
+  // already on screen.
+  const accountLink = h('a', { href: '/dashboard/items', 'data-link': '' }, t('items.title'));
+  const nameLine = h('p', { class: 'hint' }, '—', ' · ', accountLink);
+
+  mount(
+    hero({ title: t('save.title'), desc: t('save.desc') }),
+    h('div', { class: 'page' },
+      section({ title: t('profile') },
+        h('div', { class: 'card' },
+          h('div', { class: 'btn-row' },
+            h('label', { class: 'field' },
+              h('span', { class: 'field-label' }, t('uid')),
+              h('div', { class: 'btn-row' }, uidInput, uidSave)))),
+        h('div', { class: 'card' },
+          h('h3', null, t('name')),
+          nameLine,
+          h('div', { class: 'btn-row', style: 'margin-top:1rem' },
+            h('label', { class: 'field' }, h('span', { class: 'field-label' }, t('level')), levelInput),
+            h('label', { class: 'field' }, h('span', { class: 'field-label' }, t('stamina')), staminaInput),
+            h('label', { class: 'field' }, h('span', { class: 'field-label' }, t('exp')), expInput),
+            profileSave))),
+      section({ title: t('resets'), desc: t('resetsDesc') },
+        h('div', { class: 'card' },
+          h('div', { class: 'btn-row' },
+            resetButton(t('resetDungeon'), t('dungeonResetOk'), t('dungeonResetFail'), '/dashboard/md/reset'),
+            chapterResetNode()))),
+      section({ title: t('debug'), desc: t('debugDesc') },
+        jsonEditor(t('mdState'), t('adv.md'), '/dashboard/md/get', '/dashboard/md/update', 'saveInfo'),
+        jsonEditor(t('storyState'), t('adv.story'), '/dashboard/storydungeon/get', '/dashboard/storydungeon/update', 'data'),
+        jsonEditor(t('storyMdState'), t('adv.storymd'), '/dashboard/storymirrordungeon/get', '/dashboard/storymirrordungeon/update', 'data'),
+        jsonEditor(t('railwayState'), t('adv.railway'), '/dashboard/railway/get', '/dashboard/railway/update', 'data'))));
+
+  function resetButton(label, okText, failText, path) {
+    const button = h('button', { class: 'btn btn-ghost', type: 'button' }, label);
+    button.addEventListener('click', () => busy(button, t('saving'), async () => {
+      try {
+        await api.post(path);
+        toast(okText, 'ok');
+      } catch (error) {
+        toast(failText, 'err');
+        fail(error);
+      }
+    }));
+    return button;
+  }
+
+  function chapterResetNode() {
+    const completed = h('input', { type: 'checkbox' });
+    const button = h('button', { class: 'btn btn-ghost', type: 'button' }, t('resetChapter'));
+    button.addEventListener('click', () => busy(button, t('saving'), async () => {
+      try {
+        await api.post(completed.checked ? '/dashboard/chapterstate/complete' : '/dashboard/chapterstate/reset');
+        toast(t('chapterResetOk'), 'ok');
+      } catch (error) {
+        toast(t('chapterResetFail'), 'err');
+        fail(error);
+      }
+    }));
+    return h('div', { class: 'btn-row' },
+      h('label', { class: 'check' }, completed, t('resetToCompleted')),
+      button);
+  }
+
+  function jsonEditor(title, note, getPath, updatePath, field) {
+    const area = h('textarea', { class: 'input', spellcheck: 'false', 'aria-label': title });
+    const fetchButton = h('button', { class: 'btn btn-ghost btn-sm', type: 'button' }, t('load'));
+    const updateButton = h('button', { class: 'btn btn-sm', type: 'button' }, t('update'));
+    const formatButton = h('button', { class: 'btn btn-ghost btn-sm', type: 'button' }, t('format'));
+
+    const load = () => busy(fetchButton, t('loading'), async () => {
+      try {
+        const state = await api.post(getPath);
+        area.value = JSON.stringify(state, null, 2);
+      } catch (error) {
+        toast(t('fetchFail'), 'err');
+        fail(error);
+      }
+    });
+
+    fetchButton.addEventListener('click', load);
+
+    formatButton.addEventListener('click', () => {
+      try {
+        area.value = JSON.stringify(JSON.parse(area.value || 'null'), null, 2);
+      } catch {
+        toast(t('badJson'), 'err');
+      }
+    });
+
+    updateButton.addEventListener('click', () => busy(updateButton, t('saving'), async () => {
+      let parsed;
+      try {
+        parsed = JSON.parse(area.value || 'null');
+      } catch {
+        toast(t('badJson'), 'err');
+        return;
+      }
+      try {
+        const echoed = await api.post(updatePath, { [field]: parsed });
+        if (echoed !== null && echoed !== undefined) area.value = JSON.stringify(echoed, null, 2);
+        toast(t('updateOk'), 'ok');
+      } catch (error) {
+        toast(t('updateFail'), 'err');
+        fail(error);
+      }
+    }));
+
+    // Start from whatever is stored: these editors are only useful pre-filled.
+    load();
+
+    return h('div', { class: 'card' },
+      h('h3', null, title),
+      h('p', { class: 'adv' }, h('b', null, 'advanced'), note),
+      area,
+      h('div', { class: 'btn-row', style: 'margin-top:0.75rem' }, fetchButton, updateButton, formatButton));
+  }
+
+  async function saveUid() {
+    const value = Number(uidInput.value || 0);
+    try {
+      await busy(uidSave, t('saving'), async () => {
+        const result = await api.post('/dashboard/ingameid/update', { ingameId: value });
+        ingameId = result?.ingameId ?? value;
+        uidInput.value = String(ingameId);
+        toast(t('saved'), 'ok');
+      });
+    } catch (error) {
+      toast(error?.status === 409 ? t('uidTaken') : t('fatal'), 'err');
+    }
+  }
+
+  async function saveProfile() {
+    if (!userInfo) return;
+    const next = {
+      ...userInfo,
+      level: Number(levelInput.value || 0),
+      stamina: Number(staminaInput.value || 0),
+      exp: Number(expInput.value || 0),
+    };
+    try {
+      await busy(profileSave, t('saving'), async () => {
+        userInfo = await api.post('/dashboard/userinfo/update', { userInfo: next });
+        fill();
+        toast(t('saved'), 'ok');
+      });
+    } catch (error) {
+      fail(error);
+    }
+  }
+
+  function fill() {
+    levelInput.value = String(userInfo?.level ?? 0);
+    staminaInput.value = String(userInfo?.stamina ?? 0);
+    expInput.value = String(userInfo?.exp ?? 0);
+    uidInput.value = String(ingameId);
+    nameLine.replaceChildren(accountName || '—', ' · ', accountLink);
+  }
+
+  try {
+    const [userinfo, uid, account] = await Promise.all([
+      api.post('/dashboard/userinfo'),
+      api.post('/dashboard/ingameid'),
+      api.get('/admin/account.json').catch(() => null),
+    ]);
+    userInfo = userinfo;
+    ingameId = uid?.ingameId ?? 1;
+    accountName = account?.name ?? '';
+    fill();
+  } catch (error) {
+    fail(error);
+    toast(t('profileFail'), 'err');
+  }
+}
+
+// --- page: items & account ----------------------------------------------------
+
+async function pageItems() {
+  document.title = 'OpenLethe — ' + t('items.title');
+
+  let account = { name: '', ingameId: 1, level: 0, exp: 0, stamina: 0, items: [] };
+  let items = [];
+
+  const nameInput = h('input', { class: 'input', type: 'text' });
+  const levelInput = h('input', { class: 'input narrow', type: 'number', inputmode: 'numeric' });
+  const staminaInput = h('input', { class: 'input narrow', type: 'number', inputmode: 'numeric' });
+  const expInput = h('input', { class: 'input narrow', type: 'number', inputmode: 'numeric' });
+
+  const tableBody = h('tbody');
+  const saveButton = h('button', { class: 'btn', type: 'button', onclick: save }, t('saveAccount'));
+
+  mount(
+    hero({ title: t('items.title'), desc: t('items.desc') }),
+    h('div', { class: 'page' },
+      section({ title: t('account') },
+        h('div', { class: 'card' },
+          h('label', { class: 'field' }, h('span', { class: 'field-label' }, t('name')), nameInput),
+          h('div', { class: 'btn-row', style: 'margin-top:0.75rem' },
+            h('label', { class: 'field' }, h('span', { class: 'field-label' }, t('level')), levelInput),
+            h('label', { class: 'field' }, h('span', { class: 'field-label' }, t('stamina')), staminaInput),
+            h('label', { class: 'field' }, h('span', { class: 'field-label' }, t('exp')), expInput),
+            saveButton))),
+      section({ title: t('items.items'), desc: t('itemsHint') },
+        h('div', { class: 'card' },
+          h('table', { class: 'table' },
+            h('thead', null,
+              h('tr', null,
+                h('th', null, t('itemId')),
+                h('th', null, t('itemAmount')),
+                h('th', null, ''))),
+            tableBody),
+          h('div', { class: 'btn-row', style: 'margin-top:0.75rem' },
+            h('button', {
+              class: 'btn btn-ghost btn-sm', type: 'button',
+              onclick: () => { items.push({ item_id: 0, num: 0 }); paintItems(); },
+            }, t('addRow')),
+            saveButton))),
+      section({ title: t('bulk'), desc: t('bulkDesc') },
+        h('div', { class: 'card' },
+          h('div', { class: 'btn-row' },
+            bulkButton(t('maxLevel'), t('confirmMaxLevel'), t('maxLevelOk'), '/admin/action/max-level'),
+            bulkButton(t('unlockAll'), t('confirmUnlockAll'), t('unlockAllOk'), '/admin/action/unlock-all')),
+          h('p', { class: 'hint', style: 'margin-top:0.75rem' },
+            t('adminFallback'),
+            h('a', { href: '/admin' }, '/admin'))))));
+
+  function bulkButton(label, confirmText, okText, path) {
+    const button = h('button', { class: 'btn btn-ghost', type: 'button' }, label);
+    button.addEventListener('click', () => {
+      if (!window.confirm(confirmText)) return;
+      busy(button, t('saving'), async () => {
+        try {
+          await fetch(path, { method: 'POST' }); // redirects to the HTML panel; the body is irrelevant
+          toast(okText, 'ok');
+          await load();
+        } catch (error) {
+          toast(t('bulkFail'), 'err');
+          fail(error);
+        }
+      });
+    });
+    return button;
+  }
+
+  function paintItems() {
+    tableBody.replaceChildren(...items.map((row) => h('tr', null,
+      h('td', null, h('input', {
+        class: 'input', type: 'number', inputmode: 'numeric', value: String(row.item_id ?? 0),
+        oninput: (e) => { row.item_id = Number(e.target.value || 0); },
+      })),
+      h('td', null, h('input', {
+        class: 'input', type: 'number', inputmode: 'numeric', value: String(row.num ?? 0),
+        oninput: (e) => { row.num = Number(e.target.value || 0); },
+      })),
+      h('td', null, h('button', {
+        class: 'btn btn-ghost btn-sm', type: 'button',
+        onclick: () => { items = items.filter((other) => other !== row); paintItems(); },
+      }, t('remove'))))));
+    if (items.length === 0) {
+      tableBody.replaceChildren(h('tr', null, h('td', { colspan: '3', class: 'hint' }, '—')));
+    }
+  }
+
+  function fill() {
+    nameInput.value = account.name ?? '';
+    levelInput.value = String(account.level ?? 0);
+    staminaInput.value = String(account.stamina ?? 0);
+    expInput.value = String(account.exp ?? 0);
+    items = (account.items ?? []).map((row) => ({ ...row }));
+    paintItems();
+  }
+
+  async function load() {
+    account = await api.get('/admin/account.json');
+    fill();
+  }
+
+  async function save() {
+    const payload = {
+      name: nameInput.value.trim(),
+      level: Number(levelInput.value || 0),
+      exp: Number(expInput.value || 0),
+      stamina: Number(staminaInput.value || 0),
+      // A row without an id is the spare row at the bottom; the server ignores those too.
+      items: items.filter((row) => Number(row.item_id) > 0),
+    };
+    try {
+      await busy(saveButton, t('saving'), async () => {
+        account = await api.post('/admin/account.json', payload);
+        fill();
+        toast(t('accountOk'), 'ok');
+      });
+    } catch (error) {
+      fail(error);
+    }
+  }
+
+  try {
+    await load();
+  } catch (error) {
+    fail(error);
+    toast(t('accountFail'), 'err');
+  }
+}
+
+// --- router -------------------------------------------------------------------
+
+const ROUTES = {
+  '/dashboard': pageIdentities,
+  '/dashboard/': pageIdentities,
+  '/dashboard/egos': pageEgos,
+  '/dashboard/save': pageSave,
+  '/dashboard/items': pageItems,
+};
+
+function currentPath() {
+  const path = location.pathname.replace(/\/+$/, '');
+  return ROUTES[path] ? path : (path === '' ? '/dashboard' : location.pathname);
+}
+
+function markNav(path) {
+  for (const link of document.querySelectorAll('.nav a[data-page]')) {
+    const target = link.getAttribute('href');
+    const active = path === target;
+    if (active) link.setAttribute('aria-current', 'page');
+    else link.removeAttribute('aria-current');
+  }
+}
+
+async function render() {
+  const path = currentPath();
+  const page = ROUTES[path] ?? ROUTES['/dashboard'];
+  markNav(path === '/dashboard/' ? '/dashboard' : path);
+  try {
+    await page();
+  } catch (error) {
+    view.replaceChildren(h('div', { class: 'page' }, h('p', { class: 'hint' }, t('fatal'))));
+    fail(error);
+  }
+}
+
+function navigate(path, { push = true } = {}) {
+  if (push && path !== location.pathname) history.pushState({}, '', path);
+  render();
+}
+
+document.addEventListener('click', (event) => {
+  const link = event.target.closest('a[data-link]');
+  if (!link) return;
+  if (event.metaKey || event.ctrlKey || event.shiftKey || event.button !== 0) return;
+  const url = new URL(link.href, location.href);
+  if (url.origin !== location.origin) return;
+  event.preventDefault();
+  navigate(url.pathname);
+});
+
+window.addEventListener('popstate', () => render());
+
+// --- options ------------------------------------------------------------------
+
+const artToggle = document.getElementById('opt-art');
+artToggle.checked = showArt();
+artToggle.addEventListener('change', () => {
+  localStorage.setItem('ol.art', artToggle.checked ? '1' : '0');
+  render();
+});
+
+const langButton = document.getElementById('opt-lang');
+langButton.textContent = LANG === 'zh' ? 'EN' : '中文';
+langButton.addEventListener('click', () => {
+  LANG = LANG === 'zh' ? 'en' : 'zh';
+  localStorage.setItem('ol.lang', LANG);
+  langButton.textContent = LANG === 'zh' ? 'EN' : '中文';
+  document.documentElement.lang = LANG === 'zh' ? 'zh-Hans' : 'en';
+  for (const link of document.querySelectorAll('.nav a[data-page]')) {
+    link.textContent = t(`nav.${link.dataset.page}`);
+  }
+  render();
+});
+
+document.documentElement.lang = LANG === 'zh' ? 'zh-Hans' : 'en';
+for (const link of document.querySelectorAll('.nav a[data-page]')) {
+  link.textContent = t(`nav.${link.dataset.page}`);
+}
+
+render();

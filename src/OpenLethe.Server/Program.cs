@@ -130,6 +130,16 @@ StaticDataBootstrap.EnsureAvailable(
 // Must precede routing: collapses "//api//Foo" so it matches "/api/Foo".
 app.UsePathSanitizer();
 
+// Loopback-only guard on the account editor. It is a plain path + connection check, so it can run
+// before routing - and it must, because the dashboard's static assets are served ahead of endpoint
+// selection (see below) and AllowNonLoopback must not be able to fetch them.
+app.UseLocalAdminOnly();
+
+// The save-editor front end (wwwroot/dashboard). Ahead of UseRouting on purpose: once routing has
+// picked the /dashboard/{*rest} fallback endpoint, the static-file middleware declines to serve
+// and every asset request would be answered by the fallback instead.
+app.UseDashboardAssets();
+
 // WebApplication implicitly runs routing as the very first pipeline step unless UseRouting is
 // called explicitly - without this, endpoint matching happens against the ORIGINAL (unsanitized)
 // path before UsePathSanitizer ever runs, regardless of the source-order of app.Use() calls
@@ -138,9 +148,10 @@ app.UseRouting();
 
 app.UseRequestTimeouts();
 
-// Identity (never rejects) + loopback-only guard on the account editor.
+// Identity (never rejects). It has to sit AFTER UseRouting: it only reads the request body's
+// userAuth envelope when an endpoint was matched, so moving it in front of routing silently
+// resolves every request to the local account.
 app.UseLocalUser();
-app.UseLocalAdminOnly();
 
 // A fresh MdCatalog slot per request, which HandlerContext.ResolveAsync fills with the account's
 // uploaded MD content. Async so the slot is scoped to this request and never outlives it.
@@ -159,6 +170,7 @@ app.MapAuth();
 app.MapAdmin();
 app.MapLocale();
 app.MapDashboard();
+app.MapDashboardFrontend(); // GET /dashboard + SPA fallback; the JSON routes above stay POST-only
 app.MapCustomUpload();
 app.MapSignInAsSteam();
 app.MapGetTermsOfUseStateAll(); // real handler: returns terms as accepted (excluded from StaticRoutes)
