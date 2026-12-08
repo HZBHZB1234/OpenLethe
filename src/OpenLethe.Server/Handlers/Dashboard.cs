@@ -91,16 +91,42 @@ public static class DashboardEndpoints
         app.MapPost("/dashboard/chapterstate/reset", Route(SetChapterState(DefaultData.InitMainChapterState)));
         app.MapPost("/dashboard/chapterstate/complete", Route(SetChapterState(DefaultData.LoadMainChapterState)));
 
-        app.MapPost("/dashboard/personalities/localize", Route((account, _, _) =>
+        // Display text: which language the names come in is a separate choice from the panel's own
+        // UI language, so every name route takes a `lang` field (see DashboardText for the
+        // sources). Missing/unknown `lang` falls back to English, which is what the official
+        // client always showed.
+        app.MapPost("/dashboard/languages", Route((_, _, ctx) =>
         {
+            var paths = ctx.RequestServices.GetRequiredService<LocalPaths>();
+            return Task.FromResult(Json(new LanguagesResponse
+            {
+                @default = DashboardText.DefaultId(paths),
+                text = DashboardText.Sources(paths)
+                    .Select(s => new TextLanguageOption { id = s.Id, label = s.Label, kind = s.Kind })
+                    .ToList(),
+                ui = UiLanguages,
+            }));
+        }));
+
+        app.MapPost("/dashboard/personalities/localize", Route((account, body, ctx) =>
+        {
+            var source = DashboardText.Find(ctx.RequestServices.GetRequiredService<LocalPaths>(), LangOf(body));
+            var personalities = DashboardText.Personalities(source);
+            var sinnerNames = DashboardText.SinnerNames(personalities);
+
             // SortedDictionary matches Rust's BTreeMap: custom entries override the
             // shipped ones by id, and the response comes out id-ordered.
             var byId = new SortedDictionary<long, IdentityLocalizeFormat>();
 
-            foreach (var format in StaticData.GetLocalizeList<IdentityLocalizeFormat>("en/EN_Personalities.json"))
+            foreach (var row in personalities)
             {
-                format.sinner_id = (format.id / 100) % 100;
-                byId[format.id] = format;
+                byId[row.id] = new IdentityLocalizeFormat
+                {
+                    id = row.id,
+                    title = row.title,
+                    name = row.name,
+                    sinner_id = (row.id / 100) % 100,
+                };
             }
 
             foreach (var custom in AccountFields.Get<List<CustomIdentity>>(account.CustomIdentities) ?? new())
@@ -109,9 +135,7 @@ public static class DashboardEndpoints
                 {
                     id = custom.id,
                     title = "",
-                    name = custom.characterId >= 1 && custom.characterId <= Sinners.Length
-                        ? Sinners[custom.characterId - 1]
-                        : "",
+                    name = SinnerName(sinnerNames, custom.characterId),
                     sinner_id = custom.characterId,
                     custom = true,
                 };
@@ -121,11 +145,14 @@ public static class DashboardEndpoints
         }));
 
         // Fork-only addition, same shape as the identity table above: the official E.G.O page can
-        // only print raw ego ids because upstream never exposed their names. EN_Egos.json has them,
-        // so hand them to the editor the same way the identity list gets its titles.
-        app.MapPost("/dashboard/egos/localize", Route((_, _, _) =>
+        // only print raw ego ids because upstream never exposed their names. The localisation
+        // tables have them, so hand them to the editor the same way the identities get their titles.
+        app.MapPost("/dashboard/egos/localize", Route((_, body, ctx) =>
         {
-            var egos = StaticData.GetLocalizeList<EgoLocalizeFormat>("en/EN_Egos.json")
+            var source = DashboardText.Find(ctx.RequestServices.GetRequiredService<LocalPaths>(), LangOf(body));
+            var sinnerNames = DashboardText.SinnerNames(DashboardText.Personalities(source));
+
+            var egos = DashboardText.Egos(source)
                 .Select(ego =>
                 {
                     var sinnerId = (ego.id / 100) % 100;
@@ -134,11 +161,24 @@ public static class DashboardEndpoints
                         id = ego.id,
                         name = ego.name,
                         sinner_id = sinnerId,
-                        sinner = sinnerId >= 1 && sinnerId <= Sinners.Length ? Sinners[sinnerId - 1] : "",
+                        sinner = SinnerName(sinnerNames, sinnerId),
                     };
                 })
                 .ToList();
             return Task.FromResult(Json(egos));
+        }));
+
+        // Item ids are opaque to a player; the client's own item tables are not. One flat id -> name
+        // list, in the language asked for, so the editor can offer a picker instead of a number box.
+        app.MapPost("/dashboard/items/catalog", Route((_, body, ctx) =>
+        {
+            var source = DashboardText.Find(ctx.RequestServices.GetRequiredService<LocalPaths>(), LangOf(body));
+            var items = DashboardText.Items(source)
+                .GroupBy(row => row.id)
+                .Select(group => new CatalogRow { id = group.Key, name = group.Last().name })
+                .OrderBy(row => row.id)
+                .ToList();
+            return Task.FromResult(Json(items));
         }));
 
         // Hands the browser-side token the game will use. Upstream minted a short-lived
@@ -328,6 +368,58 @@ public static class DashboardEndpoints
 
     private sealed class TokenResponse { public string token = ""; }
 
+    /// The `lang` field of a name request, or null when the caller did not pick one.
+    private static string? LangOf(JsonElement body) =>
+        body.ValueKind == JsonValueKind.Object
+        && body.TryGetProperty("lang", out var lang)
+        && lang.ValueKind == JsonValueKind.String
+            ? lang.GetString()
+            : null;
+
+    /// A sinner's name in the requested language: the identity table carries it, and the shipped
+    /// Latin list is only the fallback for a source that has no identities for that sinner.
+    private static string SinnerName(Dictionary<long, string> names, long sinnerId) =>
+        names.TryGetValue(sinnerId, out var localized) && !string.IsNullOrWhiteSpace(localized)
+            ? localized
+            : sinnerId >= 1 && sinnerId <= Sinners.Length ? Sinners[sinnerId - 1] : "";
+
+    /// The panel's own interface languages. Deliberately shorter than the text languages: the copy
+    /// for the panel exists in these two only.
+    private static readonly List<UiLanguageOption> UiLanguages =
+    [
+        new() { id = "zh", label = "简体中文" },
+        new() { id = "en", label = "English" },
+    ];
+
+    private sealed class LanguagesResponse
+    {
+        /// The player's active translation set, so the panel opens in the game's language.
+        public string @default = "en";
+        public List<TextLanguageOption> text = [];
+        public List<UiLanguageOption> ui = [];
+    }
+
+    private sealed class TextLanguageOption
+    {
+        public string id = "";
+        public string label = "";
+        /// "official" (en/jp/kr from the client) or "lang" (an installed translation pack).
+        public string kind = "";
+    }
+
+    private sealed class UiLanguageOption
+    {
+        public string id = "";
+        public string label = "";
+    }
+
+    /// One row of the id -> name catalogue (items here, and the same shape E.G.O uses).
+    private sealed class CatalogRow
+    {
+        public long id;
+        public string name = "";
+    }
+
     /// Rust dashboard.rs IdentityLocalizeFormat. No serde rename here, so `sinner_id`
     /// stays snake_case on the wire.
     private sealed class IdentityLocalizeFormat
@@ -339,8 +431,8 @@ public static class DashboardEndpoints
         public bool custom;
     }
 
-    /// Fork-only: EN_Egos.json only carries id/name/desc, so `sinner` is filled from the shipped
-    /// sinner table on the way out instead of being parsed back out of the description text.
+    /// Fork-only: the E.G.O tables only carry id/name/desc, so `sinner` is filled from the same
+    /// language's identity table on the way out instead of being parsed out of the description.
     private sealed class EgoLocalizeFormat
     {
         public long id;

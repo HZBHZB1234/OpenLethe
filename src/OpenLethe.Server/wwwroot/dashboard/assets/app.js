@@ -21,6 +21,8 @@ const STRINGS = {
     'nav.egos': 'E.G.O',
     'nav.save': '存档',
     'nav.items': '物品与账号',
+    'chrome.art': '立绘',
+    'chrome.textlang': '文本',
 
     'eyebrow': '你的存档',
     'save': '保存改动',
@@ -103,7 +105,7 @@ const STRINGS = {
     'bulkFail': '批量操作失败。',
     'confirmMaxLevel': '把所有账号等级与人格等级拉到上限？',
     'confirmUnlockAll': '解锁全部 E.G.O 与人格（同步 4）？',
-    'itemsHint': '2 = 狂气，11 = 恩凯法隆模块。留空物品 ID 的行会被忽略。',
+    'itemsHint': '按名称挑选，或直接填物品 ID；ID 为 0 的行会被忽略。',
     'adminFallback': '纯 HTML 兜底页：',
     'fatal': '出错了。',
   },
@@ -112,6 +114,8 @@ const STRINGS = {
     'nav.egos': 'E.G.O',
     'nav.save': 'Save info',
     'nav.items': 'Items & account',
+    'chrome.art': 'Art',
+    'chrome.textlang': 'Text',
 
     'eyebrow': 'Your save',
     'save': 'Save changes',
@@ -194,7 +198,7 @@ const STRINGS = {
     'bulkFail': 'Bulk action failed.',
     'confirmMaxLevel': 'Push account and identity levels to the cap?',
     'confirmUnlockAll': 'Unlock every E.G.O and identity at uptie 4?',
-    'itemsHint': '2 = Lunacy, 11 = Enkap modules. Rows with a blank item id are ignored.',
+    'itemsHint': 'Pick by name, or type an item id; rows left at 0 are ignored.',
     'adminFallback': 'Plain HTML fallback: ',
     'fatal': 'Something went wrong.',
   },
@@ -204,6 +208,33 @@ let LANG = localStorage.getItem('ol.lang');
 if (!LANGS.includes(LANG)) LANG = 'zh';
 
 const t = (key) => STRINGS[LANG]?.[key] ?? STRINGS.en[key] ?? key;
+
+// --- text language ------------------------------------------------------------
+//
+// Two independent choices, on purpose: the panel's own wording is Chinese or English (the copy
+// exists in those two), while the *names* it prints come from whichever localisation the player
+// picked - the client's en/jp/kr tables or one of the translation packs installed under the game's
+// lang directory. They are separate settings because wanting an English UI with Korean names is a
+// perfectly reasonable thing to want.
+
+let textLang = localStorage.getItem('ol.textlang') || null;
+let languages = null; // { default, text: [{id,label,kind}], ui: [...] }
+
+async function ensureLanguages() {
+  if (languages) return languages;
+  try {
+    languages = await api.post('/dashboard/languages');
+  } catch {
+    languages = { default: 'en', text: [], ui: [] };
+  }
+  if (!textLang || !languages.text.some((entry) => entry.id === textLang)) {
+    textLang = languages.default || 'en';
+    localStorage.setItem('ol.textlang', textLang);
+  }
+  return languages;
+}
+
+const currentTextLang = () => textLang || 'en';
 
 // --- dom helpers --------------------------------------------------------------
 
@@ -551,7 +582,7 @@ async function pageIdentities() {
     try {
       const [personalities, localize] = await Promise.all([
         api.post('/dashboard/personalities'),
-        api.post('/dashboard/personalities/localize'),
+        api.post('/dashboard/personalities/localize', { lang: currentTextLang() }),
       ]);
       localized = new Map((localize ?? []).map((entry) => [entry.id, entry]));
       rows = join(personalities?.list ?? []);
@@ -624,7 +655,7 @@ async function pageEgos() {
   try {
     const [egos, localized] = await Promise.all([
       api.post('/dashboard/egos'),
-      api.post('/dashboard/egos/localize').catch(() => []), // fork-only; older servers lack it
+      api.post('/dashboard/egos/localize', { lang: currentTextLang() }).catch(() => []), // fork-only; older servers lack it
     ]);
     names = new Map((localized ?? []).map((entry) => [entry.id, entry]));
     rows = applyNames(egos?.list);
@@ -835,6 +866,8 @@ async function pageItems() {
 
   let account = { name: '', ingameId: 1, level: 0, exp: 0, stamina: 0, items: [] };
   let items = [];
+  let catalog = [];                 // [{ id, name }] in the selected text language
+  let catalogById = new Map();
 
   const nameInput = h('input', { class: 'input', type: 'text' });
   const levelInput = h('input', { class: 'input narrow', type: 'number', inputmode: 'numeric' });
@@ -842,6 +875,7 @@ async function pageItems() {
   const expInput = h('input', { class: 'input narrow', type: 'number', inputmode: 'numeric' });
 
   const tableBody = h('tbody');
+  const catalogList = h('datalist', { id: 'item-catalog' });
   const saveButton = h('button', { class: 'btn', type: 'button', onclick: save }, t('saveAccount'));
 
   mount(
@@ -857,6 +891,7 @@ async function pageItems() {
             saveButton))),
       section({ title: t('items.items'), desc: t('itemsHint') },
         h('div', { class: 'card' },
+          catalogList,
           h('table', { class: 'table' },
             h('thead', null,
               h('tr', null,
@@ -897,20 +932,39 @@ async function pageItems() {
     return button;
   }
 
+  const itemName = (id) => catalogById.get(Number(id)) ?? '';
+
+  function paintCatalog() {
+    catalogList.replaceChildren(...catalog.map((row) =>
+      h('option', { value: String(row.id), label: row.name }, row.name)));
+  }
+
   function paintItems() {
-    tableBody.replaceChildren(...items.map((row) => h('tr', null,
-      h('td', null, h('input', {
-        class: 'input', type: 'number', inputmode: 'numeric', value: String(row.item_id ?? 0),
-        oninput: (e) => { row.item_id = Number(e.target.value || 0); },
-      })),
-      h('td', null, h('input', {
-        class: 'input', type: 'number', inputmode: 'numeric', value: String(row.num ?? 0),
-        oninput: (e) => { row.num = Number(e.target.value || 0); },
-      })),
-      h('td', null, h('button', {
-        class: 'btn btn-ghost btn-sm', type: 'button',
-        onclick: () => { items = items.filter((other) => other !== row); paintItems(); },
-      }, t('remove'))))));
+    tableBody.replaceChildren(...items.map((row) => {
+      // The name is shown under the id and follows the input, so a hand-typed id still gets a
+      // label as soon as it matches the client's item table.
+      const label = h('span', { class: 'item-name' }, itemName(row.item_id));
+      const idInput = h('input', {
+        class: 'input', type: 'number', inputmode: 'numeric', list: 'item-catalog',
+        value: String(row.item_id ?? 0),
+        oninput: (event) => {
+          row.item_id = Number(event.target.value || 0);
+          label.textContent = itemName(row.item_id);
+        },
+      });
+
+      return h('tr', null,
+        h('td', null, idInput, label),
+        h('td', null, h('input', {
+          class: 'input', type: 'number', inputmode: 'numeric', value: String(row.num ?? 0),
+          oninput: (event) => { row.num = Number(event.target.value || 0); },
+        })),
+        h('td', null, h('button', {
+          class: 'btn btn-ghost btn-sm', type: 'button',
+          onclick: () => { items = items.filter((other) => other !== row); paintItems(); },
+        }, t('remove'))));
+    }));
+
     if (items.length === 0) {
       tableBody.replaceChildren(h('tr', null, h('td', { colspan: '3', class: 'hint' }, '—')));
     }
@@ -926,7 +980,15 @@ async function pageItems() {
   }
 
   async function load() {
-    account = await api.get('/admin/account.json');
+    // The catalogue is a nicety: if the localisation is missing the page still works with raw ids.
+    const [accountData, catalogData] = await Promise.all([
+      api.get('/admin/account.json'),
+      api.post('/dashboard/items/catalog', { lang: currentTextLang() }).catch(() => []),
+    ]);
+    account = accountData;
+    catalog = Array.isArray(catalogData) ? catalogData : [];
+    catalogById = new Map(catalog.map((row) => [Number(row.id), row.name]));
+    paintCatalog();
     fill();
   }
 
@@ -987,6 +1049,8 @@ async function render() {
   const page = ROUTES[path] ?? ROUTES['/dashboard'];
   markNav(path === '/dashboard/' ? '/dashboard' : path);
   try {
+    await ensureLanguages(); // the text language decides every name the page prints
+    paintChrome();           // ... and the picker that chooses it
     await page();
   } catch (error) {
     view.replaceChildren(h('div', { class: 'page' }, h('p', { class: 'hint' }, t('fatal'))));
@@ -1020,22 +1084,40 @@ artToggle.addEventListener('change', () => {
   render();
 });
 
+const textLangSelect = document.getElementById('opt-textlang');
+textLangSelect.addEventListener('change', () => {
+  textLang = textLangSelect.value;
+  localStorage.setItem('ol.textlang', textLang);
+  render(); // every name on the page comes from the new source
+});
+
 const langButton = document.getElementById('opt-lang');
-langButton.textContent = LANG === 'zh' ? 'EN' : '中文';
 langButton.addEventListener('click', () => {
   LANG = LANG === 'zh' ? 'en' : 'zh';
   localStorage.setItem('ol.lang', LANG);
-  langButton.textContent = LANG === 'zh' ? 'EN' : '中文';
   document.documentElement.lang = LANG === 'zh' ? 'zh-Hans' : 'en';
-  for (const link of document.querySelectorAll('.nav a[data-page]')) {
-    link.textContent = t(`nav.${link.dataset.page}`);
-  }
+  paintChrome();
   render();
 });
 
-document.documentElement.lang = LANG === 'zh' ? 'zh-Hans' : 'en';
-for (const link of document.querySelectorAll('.nav a[data-page]')) {
-  link.textContent = t(`nav.${link.dataset.page}`);
+/// Everything in the shell whose text depends on a setting: UI copy, the nav labels, and the
+/// text-language options (which only exist after /dashboard/languages answered).
+function paintChrome() {
+  langButton.textContent = LANG === 'zh' ? 'EN' : '中文';
+  document.documentElement.lang = LANG === 'zh' ? 'zh-Hans' : 'en';
+
+  for (const node of document.querySelectorAll('[data-i18n]')) {
+    node.textContent = t(`chrome.${node.dataset.i18n}`) ?? node.dataset.i18n;
+  }
+  for (const link of document.querySelectorAll('.nav a[data-page]')) {
+    link.textContent = t(`nav.${link.dataset.page}`);
+  }
+
+  const options = languages?.text ?? [];
+  textLangSelect.hidden = options.length < 2;
+  textLangSelect.replaceChildren(...options.map((entry) => h('option', { value: entry.id }, entry.label)));
+  if (textLang) textLangSelect.value = textLang;
 }
 
+paintChrome();
 render();

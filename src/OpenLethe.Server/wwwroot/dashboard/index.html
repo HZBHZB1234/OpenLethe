@@ -22,10 +22,14 @@
       <a href="/dashboard/items" data-link data-page="items">物品与账号</a>
     </nav>
     <div class="topbar-tools">
-      <label class="switch" title="从 img.kusoge.xyz 载入立绘；离线时自动降级为文字">
-        <input type="checkbox" id="opt-art" checked> 立绘
+      <label class="switch" for="opt-textlang" title="本地化文本语言 / localisation text language">
+        <span class="switch-label" data-i18n="textlang">文本</span>
+        <select id="opt-textlang" class="lang-select" aria-label="本地化文本语言"></select>
       </label>
-      <button type="button" class="lang" id="opt-lang" aria-label="切换语言">EN</button>
+      <label class="switch" title="从 img.kusoge.xyz 载入立绘；离线时自动降级为文字">
+        <input type="checkbox" id="opt-art" checked> <span data-i18n="art">立绘</span>
+      </label>
+      <button type="button" class="lang" id="opt-lang" aria-label="切换界面语言">EN</button>
     </div>
   </div>
 </header>

@@ -133,6 +133,21 @@ a:hover { color: #fff; }
 
 .lang:hover { color: var(--fg); border-color: var(--moon); }
 
+/* Text language (where names come from) sits beside the UI language (what the chrome says). */
+.lang-select {
+  height: 1.9rem;
+  max-width: 11rem;
+  padding: 0 0.35rem;
+  font: 500 0.78rem/1 var(--sans);
+  color: var(--fg);
+  background: var(--card);
+  border: 1px solid var(--border-strong);
+  border-radius: 0;
+  cursor: pointer;
+}
+
+.lang-select:hover { border-color: var(--moon); }
+
 /* --- hero ------------------------------------------------------------------ */
 
 .hero {
@@ -453,8 +468,18 @@ textarea.input {
   color: var(--fg-dim);
 }
 
-.table td { padding: 0.2rem 0.5rem 0.2rem 0; vertical-align: middle; }
+.table td { padding: 0.2rem 0.5rem 0.2rem 0; vertical-align: top; }
 .table td:last-child { width: 1%; }
+
+/* The resolved name under an item id: the picker's whole point is that ids stop being opaque. */
+.item-name {
+  display: block;
+  min-height: 1.1em;
+  margin-top: 0.3rem;
+  font-size: 0.78rem;
+  line-height: 1.2;
+  color: var(--fg-dim);
+}
 
 .hint { margin: 0; font-size: 0.82rem; line-height: 1.55; color: var(--fg-dim); }
 

@@ -29,9 +29,16 @@ public static class StaticDataBootstrap
 
         var force = Environment.GetEnvironmentVariable("LIMBUS_REFRESH_STATIC") == "1";
 
-        // 1. localize: content changes on every patch, so never treat an existing file as final
-        var localizeCopied = SyncTree(LocalizeSource(paths), Path.Combine(paths.StaticDataDir, "Localize", "en"),
-            overwriteOnChange: true);
+        // 1. localize: content changes on every patch, so never treat an existing file as final.
+        //    All three of the client's own languages are mirrored, not just English: the save
+        //    editor's text language is a user choice, and reading the client's copy in place would
+        //    break as soon as the game directory moves.
+        var localizeCopied = 0;
+        foreach (var lang in OfficialLocalizeLanguages)
+        {
+            localizeCopied += SyncTree(LocalizeSource(paths, lang),
+                Path.Combine(paths.StaticDataDir, "Localize", lang), overwriteOnChange: true);
+        }
         if (localizeCopied > 0)
         {
             StaticData.Initialize(paths.StaticDataDir);
@@ -207,8 +214,12 @@ public static class StaticDataBootstrap
         return true;
     }
 
-    private static string? LocalizeSource(LocalPaths paths) =>
-        ResourcesMovedDir(paths) is { } moved ? Path.Combine(moved, "Localize", "en") : null;
+    /// The client's own localisation languages, as it lays them out under
+    /// LimbusCompany_Data/Assets/Resources_moved/Localize/&lt;lang&gt;.
+    private static readonly string[] OfficialLocalizeLanguages = ["en", "jp", "kr"];
+
+    private static string? LocalizeSource(LocalPaths paths, string lang) =>
+        ResourcesMovedDir(paths) is { } moved ? Path.Combine(moved, "Localize", lang) : null;
 
     private static string? ResourcesMovedDir(LocalPaths paths)
     {
