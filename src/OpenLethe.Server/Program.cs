@@ -201,6 +201,7 @@ app.MapAdmin();
 app.MapLocale();
 app.MapDashboard();
 app.MapDashboardFrontend(); // GET /dashboard + SPA fallback; the JSON routes above stay POST-only
+app.MapDashboardArtwork();  // GET /dashboard/art/{kind}/{id} - decoded from the game's own bundles
 app.MapCustomUpload();
 app.MapSignInAsSteam();
 app.MapGetTermsOfUseStateAll(); // real handler: returns terms as accepted (excluded from StaticRoutes)
@@ -268,3 +269,4 @@ static bool IsLoopbackHost(string host) =>
 
 // Exposed so WebApplicationFactory<Program> can find the entry point.
 public partial class Program { }
+

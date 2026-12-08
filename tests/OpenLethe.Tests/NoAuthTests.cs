@@ -59,13 +59,29 @@ public class NoAuthTests : IClassFixture<NoAuthTests.Factory>
     }
 
     // An unrouted path is a routing 404 - never a 400 "malformed packet" from a middleware.
+    // "/" is not in this list: it redirects to the save editor (MapDashboardFrontend), which is
+    // the one intentional non-404 at the root.
     [Theory]
-    [InlineData("/")]
     [InlineData("/api/NoSuchEndpoint")]
     [InlineData("/definitely/not/a/route")]
     public async Task UnroutedPaths_Are404(string path)
     {
         Assert.Equal(HttpStatusCode.NotFound, (await _f.CreateClient().GetAsync(path)).StatusCode);
+    }
+
+    // "127.0.0.1:<port>/" is what a player types to find the save editor; it must land on it.
+    [Fact]
+    public async Task RootPath_RedirectsToTheSaveEditor()
+    {
+        var client = _f.CreateClient(new Microsoft.AspNetCore.Mvc.Testing.WebApplicationFactoryClientOptions
+        {
+            AllowAutoRedirect = false,
+        });
+
+        var resp = await client.GetAsync("/");
+
+        Assert.Equal(HttpStatusCode.Redirect, resp.StatusCode);
+        Assert.Equal("/dashboard", resp.Headers.Location?.ToString());
     }
 
     [Fact]
@@ -106,3 +122,4 @@ public class NoAuthTests : IClassFixture<NoAuthTests.Factory>
         Assert.Equal("ok", await _f.CreateClient().GetStringAsync("/health"));
     }
 }
+

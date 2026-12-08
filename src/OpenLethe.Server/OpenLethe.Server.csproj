@@ -36,6 +36,11 @@
     <ProjectReference Include="$(UnityDataProject)" />
   </ItemGroup>
 
+  <ItemGroup>
+    <PackageReference Include="AssetsTools.NET" Version="3.0.6" />
+    <PackageReference Include="AssetsTools.NET.Texture" Version="3.0.6" />
+  </ItemGroup>
+
   <PropertyGroup Condition="'$(UseUnityData)' != 'false' And Exists('$(UnityDataProject)')">
     <DefineConstants>$(DefineConstants);UNITYDATA_EXTRACTOR</DefineConstants>
   </PropertyGroup>

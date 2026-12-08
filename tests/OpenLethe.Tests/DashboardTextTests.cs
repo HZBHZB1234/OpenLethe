@@ -77,9 +77,19 @@ public class DashboardTextTests : IDisposable
     [Fact]
     public void Sources_IsEmpty_WhenTheMachineHasNoGame()
     {
-        Assert.Empty(DashboardText.Sources(PathsFor("")));
+        // Both roots point at a directory that does not exist: no game, no mirrored localisation.
+        var paths = new LocalPaths
+        {
+            ContentRoot = Path.Combine(Path.GetTempPath(), "openlethe-empty-" + Guid.NewGuid().ToString("N")[..8]),
+            DbPath = Path.Combine(Path.GetTempPath(), "openlethe-empty.db"),
+            StaticDataDir = Path.Combine(Path.GetTempPath(), "openlethe-empty-static-" + Guid.NewGuid().ToString("N")[..8]),
+            ModFilesDir = string.Empty,
+            GameDir = "",
+        };
+
+        Assert.Empty(DashboardText.Sources(paths));
         // ... and a name lookup still answers instead of throwing.
-        var source = DashboardText.Find(PathsFor(""), "jp");
+        var source = DashboardText.Find(paths, "jp");
         Assert.Equal("jp", source.Id);
         Assert.Empty(DashboardText.Personalities(source));
     }
@@ -184,3 +194,4 @@ public class DashboardTextTests : IDisposable
         Assert.Equal("Extraction Ticket", items.Single(i => i.id == 101).name);
     }
 }
+

@@ -9,6 +9,7 @@ _run/
 data/
 logs/
 plugins/
+static/
 
 # Launcher payloads served by /Lethe.dll etc - binaries, not source.
 modfiles/
@@ -17,3 +18,4 @@ modfiles/
 *.user
 /.vs/OpenLethe
 /.vs
+
