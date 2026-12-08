@@ -23,6 +23,11 @@ const STRINGS = {
     'nav.items': '物品与账号',
     'chrome.art': '立绘',
     'chrome.textlang': '文本',
+    'artAuto': '自动（本地→镜像）',
+    'artLocal': '本地解包',
+    'artMirror': '镜像站',
+    'artOff': '关闭',
+    'artPinned': '由 ART_SOURCE 固定',
 
     'eyebrow': '你的存档',
     'save': '保存改动',
@@ -119,6 +124,11 @@ const STRINGS = {
     'nav.items': 'Items & account',
     'chrome.art': 'Art',
     'chrome.textlang': 'Text',
+    'artAuto': 'Auto (local → mirror)',
+    'artLocal': 'Local unpack',
+    'artMirror': 'Mirror',
+    'artOff': 'Off',
+    'artPinned': 'pinned by ART_SOURCE',
 
     'eyebrow': 'Your save',
     'save': 'Save changes',
@@ -241,6 +251,37 @@ async function ensureLanguages() {
 }
 
 const currentTextLang = () => textLang || 'en';
+
+// --- artwork source -----------------------------------------------------------
+//
+// Stored on the server (data/settings.json) so the choice survives a browser profile, with
+// localStorage as a fast local echo. "auto" tries the local decode first and only then the mirror,
+// so an offline machine still gets pictures and an un-cached id still gets one from the network.
+
+const ART_SOURCES = ['auto', 'local', 'mirror', 'off'];
+let artSource = ART_SOURCES.includes(localStorage.getItem('ol.art')) ? localStorage.getItem('ol.art') : 'auto';
+let artSourcePinned = false;
+
+async function ensureSettings() {
+  try {
+    const settings = await api.post('/dashboard/settings');
+    if (settings?.artSource) artSource = settings.artSource;
+    artSourcePinned = !!settings?.artSourcePinned;
+  } catch {
+    // an older server has no settings route: keep the browser's choice
+  }
+  localStorage.setItem('ol.art', artSource);
+}
+
+async function saveArtSource(value) {
+  artSource = value;
+  localStorage.setItem('ol.art', value);
+  try {
+    await api.post('/dashboard/settings/update', { artSource: value });
+  } catch {
+    // the panel still works from localStorage; the server keeps its previous value
+  }
+}
 
 // --- dom helpers --------------------------------------------------------------
 
@@ -371,18 +412,15 @@ function textInput({ value, name, type = 'text', onInput }) {
 /**
  * One artwork frame.
  *
- * The loading rules here are the whole point of the function, and getting them wrong is invisible
- * at the top of the page and obvious at the bottom: with `loading="lazy"` the browser does not even
- * start fetching an off-screen image, so any timeout armed when the element is *created* kills
- * every card below the fold (that is exactly what happened before this was fixed - the identities
- * page has 197 cards and E.G.O 122, and everything past the first row showed its text fallback
- * permanently). The deadline therefore starts on `loadstart` - the moment the fetch really begins.
+ * `urls` is the ladder for the configured source, best first (see artUrls): the local decode of the
+ * game's own texture, the third-party mirror, then a text plate.
  *
- * Recovery ladder: primary URL -> optional alternate extension -> text plate, where the plate is a
- * button that puts the image back, because a third-party artwork host can also just be having a bad
- * minute.
+ * The deadline starts on `loadstart`, not when the element is built: with `loading="lazy"` the
+ * browser has not even begun the request for an off-screen image, so an earlier timer killed every
+ * card below the fold permanently (197 identity cards, 122 E.G.O cards - the reason the E.G.O page
+ * looked like it had no artwork at all). The plate is a button that puts the picture back.
  */
-function art(primaryUrl, fallbackText, { cover = 'top center', retryUrl = null } = {}) {
+function art(urls, fallbackText, { cover = 'top center' } = {}) {
   const host = h('div', { class: 'tile-art' });
 
   const plate = () => {
@@ -395,14 +433,13 @@ function art(primaryUrl, fallbackText, { cover = 'top center', retryUrl = null }
 
   function build() {
     const img = h('img', {
-      src: primaryUrl,
+      src: urls[0],
       alt: '',
       loading: 'lazy',
       decoding: 'async',
       style: `object-position:${cover}`,
     });
 
-    const STAGES = retryUrl ? [primaryUrl, retryUrl] : [primaryUrl];
     let stage = 0;
     let deadline = 0;
 
@@ -413,9 +450,9 @@ function art(primaryUrl, fallbackText, { cover = 'top center', retryUrl = null }
 
     const recover = () => {
       clearTimeout(deadline);
-      if (stage + 1 < STAGES.length) {
+      if (stage + 1 < urls.length) {
         stage += 1;
-        img.src = STAGES[stage];
+        img.src = urls[stage];
         return; // the new fetch re-arms on its own loadstart
       }
       plate();
@@ -427,13 +464,37 @@ function art(primaryUrl, fallbackText, { cover = 'top center', retryUrl = null }
     return img;
   }
 
-  if (!showArt()) plate();
+  if (urls.length === 0) plate();
   else host.append(build());
   return host;
 }
 
+const MIRROR = 'https://img.kusoge.xyz/limbus/img';
+
+/// The URLs to try for one picture, best first, under the configured artwork source.
+///
+///   auto   - local decode, then the mirror, then the plate (default)
+///   local  - local only: works with the network down and yields the original image
+///   mirror - the third-party host only, i.e. the behaviour before local decoding existed
+///   off    - no pictures at all
+function artUrls(kind, id, variant) {
+  const local = `/dashboard/art/${kind}/${id}?variant=${variant}`;
+  const png = kind === 'egos'
+    ? `${MIRROR}/ego/${id}_cg.png`
+    : `${MIRROR}/profile/${id}_${variant}_info.png`;
+  // The official page asked for .webp and the mirror only has .png; keep both, cheapest first.
+  const webp = png.replace(/\.png$/, '.webp');
+
+  switch (artSource) {
+    case 'off': return [];
+    case 'local': return [local];
+    case 'mirror': return [png, webp];
+    default: return [local, png, webp];
+  }
+}
+
 function showArt() {
-  return localStorage.getItem('ol.art') !== '0';
+  return artSource !== 'off';
 }
 
 // --- page: identities ---------------------------------------------------------
@@ -534,7 +595,7 @@ async function pageIdentities() {
 
   function tileOf(row) {
     return h('li', { class: 'tile' },
-      art(`https://img.kusoge.xyz/limbus/img/profile/${row.personality_id}_${gacksungIllust(row.personality_id)}_info.png`,
+      art(artUrls('identities', row.personality_id, gacksungIllust(row.personality_id)),
         row.name || String(row.personality_id)),
       h('h3', null, row.title || String(row.personality_id)),
       h('div', { class: 'fields' },
@@ -634,8 +695,7 @@ async function pageEgos() {
     return h('li', { class: 'tile' },
       // The artwork host serves .png; its .webp sibling 404s (the official page still asks for
       // .webp, which is why it shows empty frames). Fall back to .webp in case that ever flips.
-      art(`https://img.kusoge.xyz/limbus/img/ego/${row.ego_id}_cg.png`, label,
-        { cover: 'center', retryUrl: `https://img.kusoge.xyz/limbus/img/ego/${row.ego_id}_cg.webp` }),
+      art(artUrls('egos', row.ego_id, 'normal'), label, { cover: 'center' }),
       h('h3', null, label),
       h('p', { class: 'meta' }, `#${row.ego_id}`, row.sinner ? ` · ${row.sinner}` : ''),
       h('div', { class: 'fields single' },
@@ -1109,7 +1169,8 @@ async function render() {
   markNav(path === '/dashboard/' ? '/dashboard' : path);
   try {
     await ensureLanguages(); // the text language decides every name the page prints
-    paintChrome();           // ... and the picker that chooses it
+    await ensureSettings();  // the artwork source decides how the pictures are fetched
+    paintChrome();           // ... and the pickers that choose them
     await page();
   } catch (error) {
     view.replaceChildren(h('div', { class: 'page' }, h('p', { class: 'hint' }, t('fatal'))));
@@ -1136,11 +1197,10 @@ window.addEventListener('popstate', () => render());
 
 // --- options ------------------------------------------------------------------
 
-const artToggle = document.getElementById('opt-art');
-artToggle.checked = showArt();
-artToggle.addEventListener('change', () => {
-  localStorage.setItem('ol.art', artToggle.checked ? '1' : '0');
-  render();
+const artSelect = document.getElementById('opt-art-source');
+artSelect.addEventListener('change', () => {
+  saveArtSource(artSelect.value);
+  render(); // every frame is rebuilt with the new ladder
 });
 
 const textLangSelect = document.getElementById('opt-textlang');
@@ -1171,6 +1231,12 @@ function paintChrome() {
   for (const link of document.querySelectorAll('.nav a[data-page]')) {
     link.textContent = t(`nav.${link.dataset.page}`);
   }
+
+  const artOptions = [['auto', t('artAuto')], ['local', t('artLocal')], ['mirror', t('artMirror')], ['off', t('artOff')]];
+  artSelect.replaceChildren(...artOptions.map(([value, label]) => h('option', { value }, label)));
+  artSelect.value = artSource;
+  artSelect.disabled = artSourcePinned;
+  artSelect.title = artSourcePinned ? t('artPinned') : '';
 
   const options = languages?.text ?? [];
   textLangSelect.hidden = options.length < 2;

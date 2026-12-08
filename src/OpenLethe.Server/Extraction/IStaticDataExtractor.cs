@@ -54,13 +54,31 @@ public sealed class UnityDataStaticDataExtractor : IStaticDataExtractor
 }
 #endif
 
+/// Extracts the static-data bundle with AssetsTools.NET, then falls back to the hand-written
+/// PortableLethe.UnityData reader. The library path runs first because it follows Unity's typetrees
+/// (no code change when a layout moves) and knows which tables are current; the hand-written reader
+/// stays as the fallback for a build without the package.
+public sealed class AssetsToolsFirstStaticDataExtractor : IStaticDataExtractor
+{
+    public bool IsAvailable => true;
+
+    public StaticDataExtractInfo Extract(string gameDir, string outputDir, Action<string> log)
+    {
+        var viaLibrary = StaticDataAssetsToolsExtractor.Extract(gameDir, outputDir, log);
+        if (viaLibrary is { FilesWritten: > 0 }) return viaLibrary.Value;
+
+        log("[staticdata] AssetsTools produced nothing; falling back to the hand-written reader");
+#if UNITYDATA_EXTRACTOR
+        return new UnityDataStaticDataExtractor().Extract(gameDir, outputDir, log);
+#else
+        return StaticDataExtractInfo.None;
+#endif
+    }
+}
+
 public static class StaticDataExtractors
 {
     /// The extractor this build was compiled with.
-    public static IStaticDataExtractor Create() =>
-#if UNITYDATA_EXTRACTOR
-        new UnityDataStaticDataExtractor();
-#else
-        new NullStaticDataExtractor();
-#endif
+    public static IStaticDataExtractor Create() => new AssetsToolsFirstStaticDataExtractor();
 }
+

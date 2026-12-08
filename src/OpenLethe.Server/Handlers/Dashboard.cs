@@ -95,6 +95,35 @@ public static class DashboardEndpoints
         // UI language, so every name route takes a `lang` field (see DashboardText for the
         // sources). Missing/unknown `lang` falls back to English, which is what the official
         // client always showed.
+        // Artwork source: local decode vs. third-party mirror vs. off. A player setting, stored next
+        // to the save database (see ArtSettings); the panel reads it once and writes it back when the
+        // selector changes.
+        app.MapPost("/dashboard/settings", Route((_, _, ctx) =>
+        {
+            var paths = ctx.RequestServices.GetRequiredService<LocalPaths>();
+            return Task.FromResult(Json(new SettingsResponse
+            {
+                artSource = ArtSettings.Load(paths),
+                artSourcePinned = ArtSettings.IsPinned(),
+            }));
+        }));
+
+        app.MapPost("/dashboard/settings/update", Route((_, body, ctx) =>
+        {
+            var paths = ctx.RequestServices.GetRequiredService<LocalPaths>();
+            var requested = body.ValueKind == JsonValueKind.Object
+                            && body.TryGetProperty("artSource", out var value)
+                            && value.ValueKind == JsonValueKind.String
+                ? value.GetString()
+                : null;
+
+            return Task.FromResult(Json(new SettingsResponse
+            {
+                artSource = ArtSettings.Save(paths, requested),
+                artSourcePinned = ArtSettings.IsPinned(),
+            }));
+        }));
+
         app.MapPost("/dashboard/languages", Route((_, _, ctx) =>
         {
             var paths = ctx.RequestServices.GetRequiredService<LocalPaths>();
@@ -391,6 +420,15 @@ public static class DashboardEndpoints
         new() { id = "en", label = "English" },
     ];
 
+    /// The panel's settings that live on the server (as opposed to the browser's localStorage).
+    private sealed class SettingsResponse
+    {
+        /// auto | local | mirror | off - see ArtSettings.
+        public string artSource = ArtSettings.Auto;
+        /// True when ART_SOURCE pins the value and the panel's selector cannot change it.
+        public bool artSourcePinned;
+    }
+
     private sealed class LanguagesResponse
     {
         /// The player's active translation set, so the panel opens in the game's language.
@@ -441,3 +479,4 @@ public static class DashboardEndpoints
         public string sinner = "";
     }
 }
+
