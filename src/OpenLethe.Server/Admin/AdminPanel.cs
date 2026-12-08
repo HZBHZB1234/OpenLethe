@@ -122,10 +122,21 @@ public static class AdminPanel
             {
                 try
                 {
-                    var list = items.Deserialize<List<AcquiredFromLostGlobalPieces>>(global::PacketJson.Options);
-                    if (list is not null) account.ItemList = AccountFields.Set(list);
+                    // `locked` is optional and means "not locked" when absent: the whole list is
+                    // replaced on every save, exactly like the other item fields. The game's own
+                    // {item_id,num} document (Wire.AcquiredFromLostGlobalPieces) never carries it.
+                    var rows = items.Deserialize<List<ItemRowInput>>(global::PacketJson.Options) ?? new();
+                    SaveItems(account, rows.Select(row => new ItemRow
+                    {
+                        item_id = row.item_id,
+                        num = row.num,
+                        locked = row.locked == true,
+                    }));
                 }
-                catch (JsonException) { return Results.BadRequest("\"items\" is not a list of {item_id,num}."); }
+                catch (JsonException)
+                {
+                    return Results.BadRequest("\"items\" is not a list of {item_id,num,locked}.");
+                }
             }
 
             await store.SaveAsync();
@@ -161,14 +172,61 @@ public static class AdminPanel
 
     private static UserInfo ReadUserInfo(Account account) => AccountDefaults.DeriveUserInfo(account);
 
-    private static List<AcquiredFromLostGlobalPieces> ReadItems(Account account) =>
-        AccountFields.Get<List<AcquiredFromLostGlobalPieces>>(account.ItemList) is { Count: > 0 } stored
-            ? stored
-            : new List<AcquiredFromLostGlobalPieces>
-            {
-                new() { item_id = 2, num = 1300 },   // Lunacy
-                new() { item_id = 11, num = 99999 }, // Enkap modules
-            };
+    /// One row of the editor: the stored inventory row plus the startup-lock flag.
+    private sealed class ItemRow
+    {
+        public long item_id;
+        public long num;
+        public bool locked;
+    }
+
+    /// The same row as POST /admin/account.json accepts it. `locked` may be omitted, which
+    /// means "not locked" - a save replaces the whole list, so silence never inherits a flag.
+    private sealed class ItemRowInput
+    {
+        // Assigned by the deserializer.
+#pragma warning disable CS0649
+        public long item_id;
+        public long num;
+        public bool? locked;
+#pragma warning restore CS0649
+    }
+
+    /// Inventory rows plus the lock flag. Locks whose row is missing are appended (locked), so
+    /// the editor sees them before the startup pass has re-added them; ids <= 0 are the blank
+    /// spare rows at the bottom of the form and are ignored everywhere.
+    private static List<ItemRow> ReadItems(Account account)
+    {
+        var rows = (AccountFields.Get<List<AcquiredFromLostGlobalPieces>>(account.ItemList) ?? new())
+            .Where(r => r.item_id > 0)
+            .Select(r => new ItemRow { item_id = r.item_id, num = r.num })
+            .ToList();
+
+        foreach (var locked in ItemLocks.Read(account.ItemLocks) ?? new())
+        {
+            if (locked.item_id <= 0) continue;
+            var row = rows.FirstOrDefault(r => r.item_id == locked.item_id);
+            if (row is null) rows.Add(new ItemRow { item_id = locked.item_id, num = locked.num, locked = true });
+            else row.locked = true;
+        }
+
+        return rows;
+    }
+
+    /// The one write path for both editors: the rows become the inventory, and the rows flagged
+    /// locked become the startup lock list. An empty list therefore writes `"[]"` to both
+    /// columns - "no items, nothing locked" - and the startup pass seeds nothing more.
+    private static void SaveItems(Account account, IEnumerable<ItemRow> rows)
+    {
+        var kept = rows.Where(r => r.item_id > 0).ToList();
+
+        account.ItemList = AccountFields.Set(kept
+            .Select(r => new AcquiredFromLostGlobalPieces { item_id = r.item_id, num = r.num })
+            .ToList());
+        account.ItemLocks = ItemLocks.Serialize(kept
+            .Where(r => r.locked)
+            .Select(r => new ItemLock { item_id = r.item_id, num = r.num }));
+    }
 
     private static void ApplyForm(Account account, IFormCollection form)
     {
@@ -181,18 +239,23 @@ public static class AdminPanel
         userInfo.stamina = ParseLong(form["stamina"], userInfo.stamina);
         account.UserInfo = AccountFields.Set(userInfo);
 
-        // One row per owned item; blank ids are the spare rows at the bottom of the form.
-        var items = new List<AcquiredFromLostGlobalPieces>();
+        // One row per owned item; blank ids are the spare rows at the bottom of the form, and
+        // the lock box exists only for rows the page rendered (absent box = unlocked).
+        var rows = new List<ItemRow>();
         for (var i = 0; i < 64; i++)
         {
             var idText = form[$"item_id_{i}"].ToString().Trim();
-            var numText = form[$"item_num_{i}"].ToString().Trim();
             if (idText.Length == 0) continue;
             if (!long.TryParse(idText, NumberStyles.Integer, CultureInfo.InvariantCulture, out var id)) continue;
-            var num = long.TryParse(numText, NumberStyles.Integer, CultureInfo.InvariantCulture, out var n) ? n : 0;
-            items.Add(new AcquiredFromLostGlobalPieces { item_id = id, num = num });
+            var num = long.TryParse(form[$"item_num_{i}"], NumberStyles.Integer, CultureInfo.InvariantCulture, out var n) ? n : 0;
+            rows.Add(new ItemRow
+            {
+                item_id = id,
+                num = num,
+                locked = !string.IsNullOrEmpty(form[$"item_locked_{i}"].ToString()),
+            });
         }
-        account.ItemList = AccountFields.Set(items);
+        SaveItems(account, rows);
     }
 
     private static long ParseLong(string? text, long fallback) =>
@@ -276,18 +339,24 @@ public static class AdminPanel
 
         sb.Append("<h2>Currency / cosmetic resources</h2>");
         sb.Append("<p class=\"sub\" style=\"margin:.25rem 0 0\">Item ids as the client's item table: ")
-          .Append("2 = Lunacy, 11 = Enkap modules. Blank ids are ignored.</p>");
-        sb.Append("<table><thead><tr><th style=\"width:9rem\">item_id</th><th>num</th></tr></thead><tbody>");
+          .Append("2 = Lunacy, 11 = Enkap modules. Blank ids are ignored. ")
+          .Append("A locked row is restored to its amount every time the server starts.</p>");
+        sb.Append("<table><thead><tr><th style=\"width:9rem\">item_id</th><th>num</th>")
+          .Append("<th style=\"width:5rem\">lock</th></tr></thead><tbody>");
         for (var i = 0; i < items.Count; i++)
         {
             sb.Append("<tr><td><input name=\"item_id_").Append(i).Append("\" type=\"number\" value=\"")
               .Append(items[i].item_id).Append("\"></td><td><input name=\"item_num_").Append(i)
-              .Append("\" type=\"number\" value=\"").Append(items[i].num).Append("\"></td></tr>");
+              .Append("\" type=\"number\" value=\"").Append(items[i].num).Append("\"></td>")
+              .Append("<td><input name=\"item_locked_").Append(i).Append("\" type=\"checkbox\" value=\"1\"")
+              .Append(items[i].locked ? " checked" : "").Append("></td></tr>");
         }
         for (var i = items.Count; i < items.Count + 3; i++)
         {
             sb.Append("<tr><td><input name=\"item_id_").Append(i).Append("\" type=\"number\" value=\"\"></td>")
-              .Append("<td><input name=\"item_num_").Append(i).Append("\" type=\"number\" value=\"0\"></td></tr>");
+              .Append("<td><input name=\"item_num_").Append(i).Append("\" type=\"number\" value=\"0\"></td>")
+              .Append("<td><input name=\"item_locked_").Append(i)
+              .Append("\" type=\"checkbox\" value=\"1\"></td></tr>");
         }
         sb.Append("</tbody></table>");
         sb.Append("<button type=\"submit\">Save account</button>");

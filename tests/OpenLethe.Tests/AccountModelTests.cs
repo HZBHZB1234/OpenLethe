@@ -47,6 +47,10 @@ public class AccountModelTests
         Assert.Equal("TEXT", et.FindProperty(nameof(Account.MdSaveInfo))!.GetColumnType());
         Assert.Equal("TEXT", et.FindProperty(nameof(Account.Egos))!.GetColumnType());
         Assert.Equal("TEXT", et.FindProperty(nameof(Account.ItemList))!.GetColumnType());
+        // The lock column is the one game-data document that is nullable: NULL is the
+        // "never initialized, seed the shipped defaults" state of a fresh account.
+        Assert.Equal("TEXT", et.FindProperty(nameof(Account.ItemLocks))!.GetColumnType());
+        Assert.True(et.FindProperty(nameof(Account.ItemLocks))!.IsNullable);
     }
 
     // There is no Discord identity any more; a leftover column would keep the OAuth shape alive.

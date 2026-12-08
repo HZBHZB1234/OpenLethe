@@ -93,6 +93,7 @@ const STRINGS = {
     'itemCustom': '自定义 ID…',
     'itemUnknown': '游戏文本里没有名称',
     'itemAmount': '数量',
+    'itemLocked': '锁定',
     'addRow': '添加一行',
     'remove': '删除',
     'saveAccount': '保存账号',
@@ -107,7 +108,7 @@ const STRINGS = {
     'bulkFail': '批量操作失败。',
     'confirmMaxLevel': '把所有账号等级与人格等级拉到上限？',
     'confirmUnlockAll': '解锁全部 E.G.O 与人格（同步 4）？',
-    'itemsHint': '按名称选择物品；只有游戏里没有文本的条目才需要用自定义 ID。ID 为 0 的行会被忽略。',
+    'itemsHint': '按名称选择物品；只有游戏里没有文本的条目才需要用自定义 ID。ID 为 0 的行会被忽略。勾选「锁定」的行会在服务端每次启动时恢复为这里填的数量；未勾选的行完全以保存的值为准。',
     'adminFallback': '纯 HTML 兜底页：',
     'fatal': '出错了。',
   },
@@ -188,6 +189,7 @@ const STRINGS = {
     'itemCustom': 'Custom id…',
     'itemUnknown': 'no name in the game text',
     'itemAmount': 'Amount',
+    'itemLocked': 'Lock',
     'addRow': 'Add row',
     'remove': 'Remove',
     'saveAccount': 'Save account',
@@ -202,7 +204,7 @@ const STRINGS = {
     'bulkFail': 'Bulk action failed.',
     'confirmMaxLevel': 'Push account and identity levels to the cap?',
     'confirmUnlockAll': 'Unlock every E.G.O and identity at uptie 4?',
-    'itemsHint': 'Choose items by name; only entries the game itself has no text for need a custom id. Rows left at 0 are ignored.',
+    'itemsHint': 'Choose items by name; only entries the game itself has no text for need a custom id. Rows left at 0 are ignored. A locked row is restored to the amount shown here every time the server starts; an unlocked row keeps whatever is saved.',
     'adminFallback': 'Plain HTML fallback: ',
     'fatal': 'Something went wrong.',
   },
@@ -899,12 +901,13 @@ async function pageItems() {
               h('tr', null,
                 h('th', null, t('itemId')),
                 h('th', null, t('itemAmount')),
+                h('th', null, t('itemLocked')),
                 h('th', null, ''))),
             tableBody),
           h('div', { class: 'btn-row', style: 'margin-top:0.75rem' },
             h('button', {
               class: 'btn btn-ghost btn-sm', type: 'button',
-              onclick: () => { items.push({ item_id: 0, num: 0 }); paintItems(); },
+              onclick: () => { items.push({ item_id: 0, num: 0, locked: false }); paintItems(); },
             }, t('addRow')),
             saveButton))),
       section({ title: t('bulk'), desc: t('bulkDesc') },
@@ -1000,6 +1003,14 @@ async function pageItems() {
         class: 'input', type: 'number', inputmode: 'numeric', value: String(row.num ?? 0),
         oninput: (event) => { row.num = Number(event.target.value || 0); },
       })),
+      // The startup lock: the server re-applies this amount every time it starts. The flag is
+      // the editor's own - the game's {item_id,num} document has no room for it.
+      h('td', null, h('label', { class: 'item-lock', title: t('itemLocked') },
+        h('input', {
+          type: 'checkbox',
+          checked: Boolean(row.locked),
+          onchange: (event) => { row.locked = Boolean(event.target.checked); },
+        }))),
       h('td', null, h('button', {
         class: 'btn btn-ghost btn-sm', type: 'button',
         onclick: () => { items = items.filter((other) => other !== row); paintItems(); },
@@ -1011,7 +1022,7 @@ async function pageItems() {
     tableBody.replaceChildren(...items.map(itemRow));
 
     if (items.length === 0) {
-      tableBody.replaceChildren(h('tr', null, h('td', { colspan: '3', class: 'hint' }, '—')));
+      tableBody.replaceChildren(h('tr', null, h('td', { colspan: '4', class: 'hint' }, '—')));
     }
   }
 
@@ -1044,7 +1055,10 @@ async function pageItems() {
       exp: Number(expInput.value || 0),
       stamina: Number(staminaInput.value || 0),
       // A row without an id is the spare row at the bottom; the server ignores those too.
-      items: items.filter((row) => Number(row.item_id) > 0),
+      // `locked` is what makes a row survive a restart: the server re-applies it on every start.
+      items: items
+        .filter((row) => Number(row.item_id) > 0)
+        .map((row) => ({ item_id: Number(row.item_id), num: Number(row.num || 0), locked: Boolean(row.locked) })),
     };
     try {
       await busy(saveButton, t('saving'), async () => {

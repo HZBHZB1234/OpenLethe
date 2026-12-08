@@ -4,6 +4,7 @@ using System.Text.Json;
 using Microsoft.Extensions.DependencyInjection;
 using OpenLethe.Data;
 using OpenLethe.Server;
+using OpenLethe.Server.Defaults;
 using OpenLethe.Server.Wire;
 
 // The local account-editing panel. No token, loopback-only, and it must be able to read AND
@@ -63,6 +64,7 @@ public class AdminPanelTests(SqliteFixture db)
                 ["item_num_0"] = "12345",
                 ["item_id_1"] = "11",
                 ["item_num_1"] = "99",
+                ["item_locked_1"] = "1",
                 ["item_id_2"] = "",
                 ["item_num_2"] = "0",
             }));
@@ -82,6 +84,85 @@ public class AdminPanelTests(SqliteFixture db)
         Assert.Equal(2, items.Count);
         Assert.Equal(12345, items.Single(i => i.item_id == 2).num);
         Assert.Equal(99, items.Single(i => i.item_id == 11).num);
+
+        // Only the box that was ticked is locked; the other row is written as unlocked.
+        var locks = ItemLocks.Read(account.ItemLocks)!;
+        Assert.Single(locks);
+        Assert.Equal(11, locks[0].item_id);
+        Assert.Equal(99, locks[0].num);
+    }
+
+    // The dashboard sends the lock flag per row. An absent flag means "not locked": a save
+    // replaces the whole list, so silence must not inherit the previous lock.
+    [SkippableFact]
+    public async Task JsonApi_ReadsAndWritesTheLockFlag()
+    {
+        db.RequireDb();
+        await using var f = NewFactory(db);
+        var client = f.CreateClient();
+
+        var write = await client.PostAsJsonAsync("/admin/account.json", new
+        {
+            items = new object[]
+            {
+                new { item_id = 11L, num = 99999L, locked = true },
+                new { item_id = 20051L, num = 3L },
+            },
+        });
+        Assert.Equal(HttpStatusCode.OK, write.StatusCode);
+
+        var account = await ReloadAsync(f);
+        var locks = ItemLocks.Read(account.ItemLocks)!;
+        Assert.Single(locks);
+        Assert.Equal(11, locks[0].item_id);
+        Assert.Equal(99999, locks[0].num);
+
+        using var doc = JsonDocument.Parse(await write.Content.ReadAsStringAsync());
+        var rows = doc.RootElement.GetProperty("items");
+        Assert.True(rows.EnumerateArray().Single(r => r.GetProperty("item_id").GetInt64() == 11)
+            .GetProperty("locked").GetBoolean());
+        Assert.False(rows.EnumerateArray().Single(r => r.GetProperty("item_id").GetInt64() == 20051)
+            .GetProperty("locked").GetBoolean());
+    }
+
+    // The pass Program runs at every start: a locked row lost to a wholesale ItemList rewrite
+    // (a plugin granting its own reward) comes back, and the grant itself is kept.
+    [SkippableFact]
+    public async Task StartupPass_RestoresALockedRowAfterAWholesaleRewrite()
+    {
+        db.RequireDb();
+        await using var f = NewFactory(db);
+        var client = f.CreateClient();
+
+        await client.PostAsJsonAsync("/admin/account.json", new
+        {
+            items = new object[] { new { item_id = 11L, num = 99999L, locked = true } },
+        });
+
+        // A plugin that grants by replacing the list, exactly like limto-schemacraft does.
+        using (var scope = f.Services.CreateScope())
+        {
+            var store = new AccountStore(scope.ServiceProvider.GetRequiredService<AppDbContext>());
+            var account = (await store.GetOrCreateLocalAsync("local"))!;
+            account.ItemList = AccountFields.Set(new List<AcquiredFromLostGlobalPieces>
+            {
+                new() { item_id = 20051, num = 3 },
+            });
+            await store.SaveAsync();
+        }
+
+        // What Program does before the account is served.
+        using (var scope = f.Services.CreateScope())
+        {
+            var store = new AccountStore(scope.ServiceProvider.GetRequiredService<AppDbContext>());
+            var account = (await store.GetOrCreateLocalAsync("local"))!;
+            Assert.True(ItemLocks.Apply(account).Changed);
+            await store.SaveAsync();
+        }
+
+        var items = AccountFields.Get<List<AcquiredFromLostGlobalPieces>>((await ReloadAsync(f)).ItemList)!;
+        Assert.Equal(99999, items.Single(i => i.item_id == 11).num);
+        Assert.Equal(3, items.Single(i => i.item_id == 20051).num);
     }
 
     [SkippableFact]

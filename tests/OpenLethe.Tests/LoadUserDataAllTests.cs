@@ -5,6 +5,7 @@ using Microsoft.Extensions.DependencyInjection;
 using OpenLethe.Data;
 using OpenLethe.Server;
 using OpenLethe.Server.Auth;
+using OpenLethe.Server.Defaults;
 using OpenLethe.Server.Wire;
 
 [Collection("db")]
@@ -31,7 +32,17 @@ public class LoadUserDataAllTests(SqliteFixture db)
     {
         db.RequireDb();
         await using var factory = new DbWebAppFactory(db.DbPath);
-        var (client, jwt, _) = await NewUserAsync(factory);
+        var (client, jwt, name) = await NewUserAsync(factory);
+
+        // The startup lock pass seeds whichever account it serves; this test signs in as a
+        // second account, so seed it the same way before reading the payload back.
+        using (var scope = factory.Services.CreateScope())
+        {
+            var store = new AccountStore(scope.ServiceProvider.GetRequiredService<AppDbContext>());
+            var account = (await store.FindByUsernameAsync(name))!;
+            ItemLocks.Apply(account);
+            await store.SaveAsync();
+        }
 
         var resp = await client.PostAsJsonAsync("/api/LoadUserDataAll", Body(jwt));
         Assert.Equal(HttpStatusCode.OK, resp.StatusCode);

@@ -19,8 +19,18 @@ public sealed class Account
     public string Announcers { get; set; } = "[]";
     public string UserInfo { get; set; } = "{}";
     /// Owned currencies / consumables / cosmetic resources, as the client's
-    /// { item_id, num } rows. Empty means "use the shipped defaults".
+    /// { item_id, num } rows. The server returns it as stored: the shipped amounts are seeded
+    /// into it once by the startup lock pass (see Defaults/ItemLocks), not re-injected per read.
     public string ItemList { get; set; } = "[]";
+    /// The rows the server re-applies to ItemList at every start, as { item_id, num } rows.
+    /// <para>NULL means the column was never initialized - a fresh account, or a database from
+    /// before this column existed - so the shipped default rows are seeded (and locked) at
+    /// start. <c>"[]"</c> is the player saying "lock nothing" and is never re-seeded.</para>
+    /// <para>Kept out of ItemList on purpose: that document is the game's own wire shape
+    /// ({item_id,num}) and cannot carry a lock flag. Read it only from a full account row
+    /// (the admin panel, the startup pass), never from a HandlerContext scoped projection,
+    /// where an unloaded column reads as null (= "seed the defaults").</para>
+    public string? ItemLocks { get; set; }
     public string CustomTheme { get; set; } = "{}";
     public string CustomIdentities { get; set; } = "{}";
     public string CustomEgos { get; set; } = "{}";

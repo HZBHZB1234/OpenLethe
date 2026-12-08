@@ -5,6 +5,7 @@ using OpenLethe.Plugins;
 using OpenLethe.Server;
 using OpenLethe.Server.Admin;
 using OpenLethe.Server.Auth;
+using OpenLethe.Server.Defaults;
 using OpenLethe.Server.Extraction;
 using OpenLethe.Server.Handlers;
 using OpenLethe.Server.Locale;
@@ -111,10 +112,39 @@ try
 
     // Guarantees every handler has an account to resolve, even before the first /auth call.
     var local = app.Services.GetRequiredService<LocalUser>();
-    var account = await scope.ServiceProvider.GetRequiredService<AccountStore>()
-        .GetOrCreateLocalAsync(local.Id);
+    var store = scope.ServiceProvider.GetRequiredService<AccountStore>();
+    var account = await store.GetOrCreateLocalAsync(local.Id);
     app.Logger.LogInformation("Local account: '{Name}' (ingame id {IngameId})",
         account?.Username, account?.IngameId);
+
+    // Re-apply the rows the player locked in the account editor (the dashboard's 锁定 flag).
+    // An uninitialized column - a fresh account, or a save from before locks existed - is
+    // seeded with the shipped amounts and locked, which is also how a save that lost those
+    // rows (anything that rewrote ItemList wholesale) repairs itself. Never fatal: /health
+    // must still answer so the launcher can tell a broken pass from a broken launch.
+    if (account is not null)
+    {
+        var uninitialized = account.ItemLocks is null;
+        var locks = ItemLocks.Apply(account);
+        if (locks.Warning is not null)
+        {
+            app.Logger.LogWarning("Item locks: {Warning}; left the account alone", locks.Warning);
+        }
+        else
+        {
+            if (locks.Changed)
+            {
+                account.UpdatedAt = DateTime.UtcNow;
+                await store.SaveAsync();
+            }
+
+            app.Logger.LogInformation(
+                "Item locks: {Count} locked ({Source}), restored: {Restored}",
+                locks.Count,
+                uninitialized ? "seeded the shipped defaults" : "from the account",
+                locks.Summary.Length == 0 ? "nothing" : locks.Summary);
+        }
+    }
 }
 catch (Exception e)
 {

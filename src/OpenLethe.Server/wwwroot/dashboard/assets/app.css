@@ -497,6 +497,17 @@ textarea.input {
 .item-id-line .field-label { margin: 0; }
 .item-id-line .input { width: 7.5rem; }
 
+/* The lock cell: a bare checkbox, vertically centred with the amount next to it. */
+.item-lock {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  min-height: 2.4rem;
+  cursor: pointer;
+}
+
+.item-lock input { width: 1rem; height: 1rem; cursor: pointer; }
+
 .hint { margin: 0; font-size: 0.82rem; line-height: 1.55; color: var(--fg-dim); }
 
 /* --- toasts ---------------------------------------------------------------- */

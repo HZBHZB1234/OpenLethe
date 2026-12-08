@@ -12,6 +12,7 @@ public sealed class AppDbContext(DbContextOptions<AppDbContext> options) : DbCon
     {
         nameof(Account.Formations), nameof(Account.Egos), nameof(Account.Personalities),
         nameof(Account.Announcers), nameof(Account.UserInfo), nameof(Account.ItemList),
+        nameof(Account.ItemLocks),
         nameof(Account.CustomTheme),
         nameof(Account.CustomIdentities), nameof(Account.CustomEgos),
         nameof(Account.CustomEgoGifts), nameof(Account.CustomEgoGiftDropPools),

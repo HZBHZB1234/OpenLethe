@@ -105,15 +105,13 @@ public static class LoadUserDataAllEndpoint
                 egoList = egos,
                 formationList = formations,
                 lobbyCG = new LobbyCg { characterId = 1, lobbycgdetails = new(), isShowProfile = true },
-                // Owned currencies / cosmetic resources. The stored column (edited from
-                // /admin) wins; a fresh account gets the shipped default amounts.
-                itemList = (AccountFields.Get<List<AcquiredFromLostGlobalPieces>>(account.ItemList) is { Count: > 0 } stored
-                    ? stored
-                    : new List<AcquiredFromLostGlobalPieces>
-                    {
-                        new() { item_id = 11, num = 99999 }, // Enkap modules
-                        new() { item_id = 2, num = 1300 },   // Lunacy
-                    }),
+                // Owned currencies / cosmetic resources, exactly as the account stores them.
+                // The shipped private-server amounts are seeded - and kept in place - by the
+                // startup lock pass (see Defaults/ItemLocks), never re-injected on a read, so
+                // an account that deliberately emptied its inventory stays empty and a save
+                // whose rows were dropped is repaired by the next start, not by this handler.
+                itemList = AccountFields.Get<List<AcquiredFromLostGlobalPieces>>(account.ItemList)
+                    ?? new List<AcquiredFromLostGlobalPieces>(),
                 battlePass = new BattlePass { is_limbus = true, today_rand_value = 12, limbus_apply_level = 4 },
                 mainChapterStateList = chapterState,
                 mailList = new List<InitializedMail>
