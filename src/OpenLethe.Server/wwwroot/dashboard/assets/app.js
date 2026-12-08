@@ -331,51 +331,67 @@ function textInput({ value, name, type = 'text', onInput }) {
 
 // --- artwork ------------------------------------------------------------------
 
-const SHOW_ART_DEFAULT = true;
-
+/**
+ * One artwork frame.
+ *
+ * The loading rules here are the whole point of the function, and getting them wrong is invisible
+ * at the top of the page and obvious at the bottom: with `loading="lazy"` the browser does not even
+ * start fetching an off-screen image, so any timeout armed when the element is *created* kills
+ * every card below the fold (that is exactly what happened before this was fixed - the identities
+ * page has 197 cards and E.G.O 122, and everything past the first row showed its text fallback
+ * permanently). The deadline therefore starts on `loadstart` - the moment the fetch really begins.
+ *
+ * Recovery ladder: primary URL -> optional alternate extension -> text plate, where the plate is a
+ * button that puts the image back, because a third-party artwork host can also just be having a bad
+ * minute.
+ */
 function art(primaryUrl, fallbackText, { cover = 'top center', retryUrl = null } = {}) {
   const host = h('div', { class: 'tile-art' });
-  const fallback = () => host.replaceChildren(h('span', { class: 'fallback' }, fallbackText));
 
-  if (!showArt()) {
-    fallback();
-    return host;
+  const plate = () => {
+    const retry = h('button', { class: 'fallback', type: 'button' }, fallbackText);
+    retry.addEventListener('click', () => {
+      host.replaceChildren(build());
+    });
+    host.replaceChildren(retry);
+  };
+
+  function build() {
+    const img = h('img', {
+      src: primaryUrl,
+      alt: '',
+      loading: 'lazy',
+      decoding: 'async',
+      style: `object-position:${cover}`,
+    });
+
+    const STAGES = retryUrl ? [primaryUrl, retryUrl] : [primaryUrl];
+    let stage = 0;
+    let deadline = 0;
+
+    const arm = () => {
+      clearTimeout(deadline);
+      deadline = setTimeout(recover, 12000);
+    };
+
+    const recover = () => {
+      clearTimeout(deadline);
+      if (stage + 1 < STAGES.length) {
+        stage += 1;
+        img.src = STAGES[stage];
+        return; // the new fetch re-arms on its own loadstart
+      }
+      plate();
+    };
+
+    img.addEventListener('loadstart', arm);
+    img.addEventListener('load', () => clearTimeout(deadline));
+    img.addEventListener('error', recover);
+    return img;
   }
 
-  const img = h('img', {
-    src: primaryUrl,
-    alt: '',
-    loading: 'lazy',
-    decoding: 'async',
-    style: `object-position:${cover}`,
-  });
-
-  let retried = false;
-  // The artwork host is a third party: on an offline or filtered network the request can hang
-  // instead of failing, which would leave a permanently empty frame. Give it a deadline.
-  let deadline = 0;
-  const arm = () => {
-    clearTimeout(deadline);
-    deadline = setTimeout(() => {
-      if (!img.complete || img.naturalWidth === 0) recover();
-    }, 8000);
-  };
-
-  const recover = () => {
-    if (!retried && retryUrl) {
-      retried = true;
-      img.src = retryUrl;
-      arm();
-      return;
-    }
-    fallback();
-  };
-
-  img.addEventListener('error', recover);
-  img.addEventListener('load', () => clearTimeout(deadline), { once: true });
-  arm();
-
-  host.append(img);
+  if (!showArt()) plate();
+  else host.append(build());
   return host;
 }
 
