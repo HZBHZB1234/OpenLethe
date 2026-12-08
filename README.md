@@ -4,6 +4,11 @@ ASP.NET Core 9 port of the Lethe game server, reduced to what a **single local p
 it runs as a child process of the PortableLethe framework, bound to `127.0.0.1`, with no
 authentication, no database server and no bundled game data.
 
+This repository is a **GitHub fork** of [`LEAGUE-OF-NINE/OpenLethe`](https://github.com/LEAGUE-OF-NINE/OpenLethe)
+(`fork=true`, `parent` set, so it shows up in the upstream fork network). It was renamed from
+`PortableOpenLethe` on 2026-12-08; the releases the framework polls
+(`releases/latest/download/server-manifest.json`) live here.
+
 | Upstream | Here |
 | --- | --- |
 | Postgres + multi-tenant accounts | one SQLite file, one fixed local account |
