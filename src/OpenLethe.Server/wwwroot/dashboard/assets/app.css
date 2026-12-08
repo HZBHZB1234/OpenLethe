@@ -481,6 +481,22 @@ textarea.input {
   color: var(--fg-dim);
 }
 
+/* Item rows: the name is the control, the numeric id is the small print next to it. */
+.item-select {
+  width: 100%;
+  max-width: 22rem;
+}
+
+.item-id-line {
+  display: flex;
+  align-items: center;
+  gap: 0.45rem;
+  margin-top: 0.35rem;
+}
+
+.item-id-line .field-label { margin: 0; }
+.item-id-line .input { width: 7.5rem; }
+
 .hint { margin: 0; font-size: 0.82rem; line-height: 1.55; color: var(--fg-dim); }
 
 /* --- toasts ---------------------------------------------------------------- */

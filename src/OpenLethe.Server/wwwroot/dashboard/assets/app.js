@@ -89,7 +89,9 @@ const STRINGS = {
     'items.desc': '本地账号的名称、等级、体力与货币物品；也可以一键满级或全解锁。',
     'account': '账号',
     'items.items': '物品',
-    'itemId': '物品 ID',
+    'itemId': '物品',
+    'itemCustom': '自定义 ID…',
+    'itemUnknown': '游戏文本里没有名称',
     'itemAmount': '数量',
     'addRow': '添加一行',
     'remove': '删除',
@@ -105,7 +107,7 @@ const STRINGS = {
     'bulkFail': '批量操作失败。',
     'confirmMaxLevel': '把所有账号等级与人格等级拉到上限？',
     'confirmUnlockAll': '解锁全部 E.G.O 与人格（同步 4）？',
-    'itemsHint': '按名称挑选，或直接填物品 ID；ID 为 0 的行会被忽略。',
+    'itemsHint': '按名称选择物品；只有游戏里没有文本的条目才需要用自定义 ID。ID 为 0 的行会被忽略。',
     'adminFallback': '纯 HTML 兜底页：',
     'fatal': '出错了。',
   },
@@ -182,7 +184,9 @@ const STRINGS = {
     'items.desc': 'Name, level, stamina and currency of the local account. Bulk actions below.',
     'account': 'Account',
     'items.items': 'Items',
-    'itemId': 'Item id',
+    'itemId': 'Item',
+    'itemCustom': 'Custom id…',
+    'itemUnknown': 'no name in the game text',
     'itemAmount': 'Amount',
     'addRow': 'Add row',
     'remove': 'Remove',
@@ -198,7 +202,7 @@ const STRINGS = {
     'bulkFail': 'Bulk action failed.',
     'confirmMaxLevel': 'Push account and identity levels to the cap?',
     'confirmUnlockAll': 'Unlock every E.G.O and identity at uptie 4?',
-    'itemsHint': 'Pick by name, or type an item id; rows left at 0 are ignored.',
+    'itemsHint': 'Choose items by name; only entries the game itself has no text for need a custom id. Rows left at 0 are ignored.',
     'adminFallback': 'Plain HTML fallback: ',
     'fatal': 'Something went wrong.',
   },
@@ -875,7 +879,6 @@ async function pageItems() {
   const expInput = h('input', { class: 'input narrow', type: 'number', inputmode: 'numeric' });
 
   const tableBody = h('tbody');
-  const catalogList = h('datalist', { id: 'item-catalog' });
   const saveButton = h('button', { class: 'btn', type: 'button', onclick: save }, t('saveAccount'));
 
   mount(
@@ -891,7 +894,6 @@ async function pageItems() {
             saveButton))),
       section({ title: t('items.items'), desc: t('itemsHint') },
         h('div', { class: 'card' },
-          catalogList,
           h('table', { class: 'table' },
             h('thead', null,
               h('tr', null,
@@ -932,38 +934,81 @@ async function pageItems() {
     return button;
   }
 
-  const itemName = (id) => catalogById.get(Number(id)) ?? '';
-
   function paintCatalog() {
-    catalogList.replaceChildren(...catalog.map((row) =>
-      h('option', { value: String(row.id), label: row.name }, row.name)));
+    // The catalogue lives in each row's <select> (see itemRow): a native select can be searched by
+    // typing the name and shows the name as its face. A <datalist> cannot - it filters on the
+    // option *value*, i.e. the digits - which is why the old box still felt like a raw id field.
+  }
+
+  /// One item row. Its face is the name; the id stays reachable through「自定义 ID」for entries the
+  /// game's own tables do not name (an event grant such as 20051 has no text in any language).
+  function itemRow(row) {
+    const select = h('select', { class: 'input item-select' },
+      h('option', { value: '' }, t('itemCustom')),
+      ...catalog.map((entry) => h('option', { value: String(entry.id) }, `${entry.name} · #${entry.id}`)));
+
+    const idInput = h('input', {
+      class: 'input narrow', type: 'number', inputmode: 'numeric', value: String(row.item_id ?? 0),
+      title: 'ID',
+    });
+
+    const note = h('span', { class: 'item-name' });
+
+    const sync = () => {
+      const id = Number(row.item_id ?? 0);
+      const known = catalogById.has(id);
+      if (known) {
+        select.value = String(id);
+        idInput.value = String(id);
+        idInput.readOnly = true;
+        note.textContent = '';
+      } else {
+        select.value = '';
+        idInput.value = String(id);
+        idInput.readOnly = false;
+        note.textContent = id > 0 ? `${t('itemUnknown')} · #${id}` : '';
+      }
+    };
+
+    select.addEventListener('change', () => {
+      if (select.value === '') {
+        idInput.readOnly = false;
+        idInput.focus();
+        return;
+      }
+      row.item_id = Number(select.value);
+      sync();
+    });
+
+    idInput.addEventListener('input', () => {
+      row.item_id = Number(idInput.value || 0);
+      // A typed id the catalogue knows snaps the select to its name; an unknown one stays in
+      // custom mode with the reason spelled out underneath.
+      sync();
+      if (!catalogById.has(row.item_id)) idInput.readOnly = false;
+    });
+
+    sync();
+
+    return h('tr', null,
+      h('td', null,
+        select,
+        h('div', { class: 'item-id-line' },
+          h('span', { class: 'field-label' }, 'ID'), idInput),
+        note),
+      h('td', null, h('input', {
+        class: 'input', type: 'number', inputmode: 'numeric', value: String(row.num ?? 0),
+        oninput: (event) => { row.num = Number(event.target.value || 0); },
+      })),
+      h('td', null, h('button', {
+        class: 'btn btn-ghost btn-sm', type: 'button',
+        onclick: () => { items = items.filter((other) => other !== row); paintItems(); },
+      }, t('remove'))));
   }
 
   function paintItems() {
-    tableBody.replaceChildren(...items.map((row) => {
-      // The name is shown under the id and follows the input, so a hand-typed id still gets a
-      // label as soon as it matches the client's item table.
-      const label = h('span', { class: 'item-name' }, itemName(row.item_id));
-      const idInput = h('input', {
-        class: 'input', type: 'number', inputmode: 'numeric', list: 'item-catalog',
-        value: String(row.item_id ?? 0),
-        oninput: (event) => {
-          row.item_id = Number(event.target.value || 0);
-          label.textContent = itemName(row.item_id);
-        },
-      });
-
-      return h('tr', null,
-        h('td', null, idInput, label),
-        h('td', null, h('input', {
-          class: 'input', type: 'number', inputmode: 'numeric', value: String(row.num ?? 0),
-          oninput: (event) => { row.num = Number(event.target.value || 0); },
-        })),
-        h('td', null, h('button', {
-          class: 'btn btn-ghost btn-sm', type: 'button',
-          onclick: () => { items = items.filter((other) => other !== row); paintItems(); },
-        }, t('remove'))));
-    }));
+    paintCatalog();
+    tableBody.replaceChildren(...items.map(itemRow));
 
     if (items.length === 0) {
       tableBody.replaceChildren(h('tr', null, h('td', { colspan: '3', class: 'hint' }, '—')));
@@ -1121,3 +1166,5 @@ function paintChrome() {
 
 paintChrome();
 render();
+
+
