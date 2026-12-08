@@ -24,6 +24,11 @@ public static class DashboardFrontend
 
     public static IEndpointRouteBuilder MapDashboardFrontend(this IEndpointRouteBuilder app)
     {
+        /* "127.0.0.1:5180/" is what a player types when they know the panel lives on this port but
+         * not under which path. Answering 404 there made the panel look absent; a redirect is one
+         * line and leaves every real route alone (no route is "/" today). */
+        app.MapGet("/", () => Results.Redirect("/dashboard", permanent: false));
+
         app.MapGet("/dashboard", (HttpContext ctx) => Index(ctx));
         app.MapGet("/dashboard/{*rest}", (HttpContext ctx, string? rest) =>
             Path.HasExtension(rest ?? "") ? Results.NotFound() : Index(ctx));
