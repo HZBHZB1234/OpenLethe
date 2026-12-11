@@ -131,10 +131,10 @@ public static class ArtworkExtractor
                     if (!string.Equals(texture.m_Name, textureName, StringComparison.Ordinal)) continue;
 
                     var picture = texture.FillPictureData(instance);
-                    using var output = new MemoryStream(picture.Length / 2);
-                    if (!texture.DecodeTextureImage(picture, output, ImageExportType.Png, 100)) return null;
+                    var png = EncodePicture(texture, picture);
+                    if (png is null) return null;
 
-                    return new ArtworkResult(output.ToArray(), texture.m_Width, texture.m_Height, textureName, bundlePath);
+                    return new ArtworkResult(png, texture.m_Width, texture.m_Height, textureName, bundlePath);
                 }
             }
 
@@ -148,5 +148,38 @@ public static class ArtworkExtractor
 
     private static string NormalizeVariant(string? variant) =>
         string.Equals(variant, "gacksung", StringComparison.OrdinalIgnoreCase) ? "gacksung" : "normal";
+
+    /// <summary>
+    /// Decoded texture -> PNG bytes. The raw RGBA path (decode to pixels, encode here) is what makes
+    /// this affordable: the library's own PNG encoder spends 0.7-0.9 s of zlib on a 1024x1024 E.G.O
+    /// CG, against ~0.1 s for <see cref="PngEncoder"/>, with identical pixels. The library encoder is
+    /// kept as the fallback for any texture whose raw buffer does not match width*height*4 (a 3D or
+    /// array texture, an unsupported format) - a slow picture beats a wrong one.
+    /// </summary>
+    private static byte[]? EncodePicture(TextureFile texture, byte[] picture)
+    {
+        int width = texture.m_Width;
+        int height = texture.m_Height;
+
+        if (width > 0 && height > 0 && (long)width * height * 4 <= int.MaxValue)
+        {
+            try
+            {
+                // DecodeTextureRaw returns rows bottom-up; PngEncoder emits them top-down.
+                var rgba = texture.DecodeTextureRaw(picture, useBgra: false);
+                if (rgba is { Length: > 0 } && rgba.LongLength == (long)width * height * 4)
+                    return PngEncoder.Encode(rgba, width, height, bottomUp: true);
+            }
+            catch (Exception)
+            {
+                // Not decodable that way: fall through to the library encoder below.
+            }
+        }
+
+        using var output = new MemoryStream(picture.Length / 2);
+        return texture.DecodeTextureImage(picture, output, ImageExportType.Png, 100)
+            ? output.ToArray()
+            : null;
+    }
 }
 

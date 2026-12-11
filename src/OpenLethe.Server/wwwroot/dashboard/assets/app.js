@@ -410,6 +410,20 @@ function textInput({ value, name, type = 'text', onInput }) {
 // --- artwork ------------------------------------------------------------------
 
 /**
+ * How long one picture may stay unresolved before the frame gives up on it.
+ *
+ * The local decode is the slow rung: ~0.2 s of CPU per E.G.O CG, two at a time, and a pageful asks
+ * for 120-200 of them at once - so on a first visit a picture can legitimately sit in that queue for
+ * tens of seconds. The server prewarms this cache now, but a freshly updated game starts from an
+ * empty one again. The old 12 s deadline turned the tail of the E.G.O page into text plates that no
+ * amount of waiting would fix.
+ */
+const ART_DEADLINE_MS = 45000;
+
+/// One retry per rung: by the time it fires the server has the picture cached, so it is a file read.
+const ART_RETRIES = 1;
+
+/**
  * One artwork frame.
  *
  * `urls` is the ladder for the configured source, best first (see artUrls): the local decode of the
@@ -441,11 +455,19 @@ function art(urls, fallbackText, { cover = 'top center' } = {}) {
     });
 
     let stage = 0;
+    let retries = 0;
     let deadline = 0;
 
     const arm = () => {
       clearTimeout(deadline);
-      deadline = setTimeout(recover, 12000);
+      deadline = setTimeout(recover, ART_DEADLINE_MS);
+    };
+
+    // A *different* URL, not the same string again: assigning `src` to a value it already has does
+    // not start a second request, so a plain retry would be a no-op. The server ignores the query.
+    const retryCurrent = () => {
+      retries += 1;
+      img.src = `${urls[stage]}${urls[stage].includes('?') ? '&' : '?'}retry=${retries}`;
     };
 
     const recover = () => {
@@ -454,6 +476,10 @@ function art(urls, fallbackText, { cover = 'top center' } = {}) {
         stage += 1;
         img.src = urls[stage];
         return; // the new fetch re-arms on its own loadstart
+      }
+      if (retries < ART_RETRIES) {
+        retryCurrent();
+        return;
       }
       plate();
     };

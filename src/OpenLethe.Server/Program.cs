@@ -88,6 +88,10 @@ builder.Services.AddHttpClient();
 // Shipping the game's tables is not an option: they come from the player's own installation.
 builder.Services.AddSingleton<IStaticDataExtractor>(StaticDataExtractors.Create());
 
+// Decodes the save editor's artwork ahead of the first visit (see ArtPrewarm). Delayed and
+// cancellable, so a server that starts does not become a server that spends a minute at 100% CPU.
+builder.Services.AddHostedService<ArtPrewarm>();
+
 // --- DLL plugins --------------------------------------------------------------------------
 // Loaded BEFORE Build() so a plugin can register services; endpoints are mapped after Build().
 var plugins = PluginLoader.Load(

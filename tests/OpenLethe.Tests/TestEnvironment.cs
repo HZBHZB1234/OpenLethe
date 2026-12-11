@@ -26,6 +26,10 @@ internal static class TestEnvironment
 
         // Never extract during tests: the fixture ships its own tables.
         Environment.SetEnvironmentVariable("LIMBUS_GAME_DIR", null);
+
+        // The artwork prewarm decodes every identity and E.G.O this machine has (~320 pictures); a
+        // negative delay disables it outright, which is what a hermetic suite wants.
+        Environment.SetEnvironmentVariable("ArtPrewarmDelaySeconds", "-1");
     }
 
     /// Walks up from the test binary to the solution root, then into the resources project.

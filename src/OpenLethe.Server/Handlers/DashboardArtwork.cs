@@ -8,9 +8,11 @@ namespace OpenLethe.Server.Handlers;
 ///
 /// GET /dashboard/art/{kind}/{id}?variant=normal|gacksung[&amp;refresh=1] -> image/png
 ///
-/// The first request for a picture costs one bundle open plus a texture decode (measured: ~0.4 s to
-/// open the 167 MB unit-sprite bundle, then 90-550 ms per picture), so the PNG is written to
-/// &lt;data&gt;/art/ and every later request is a file read. Game files are only ever read.
+/// The first request for a picture costs one bundle open plus a texture decode (measured after the
+/// encoder was made fast: ~0.2 s for a 1024x1024 E.G.O CG, ~0.1 s for an identity card), so the PNG
+/// is written to &lt;data&gt;/art/ and every later request is a file read. <see cref="ArtPrewarm"/>
+/// fills that cache in the background so the very first visit is a file read too; the freshness of
+/// the cached files themselves is decided by <see cref="ArtCache.EnsureFresh"/>.
 ///
 /// 404 means "not available locally": an id the client has no picture for, or a bundle this machine
 /// never downloaded. The panel falls back to its mirror in that case.
@@ -19,9 +21,19 @@ public static class DashboardArtwork
 {
     private static readonly ConcurrentDictionary<string, SemaphoreSlim> Gates = new(StringComparer.OrdinalIgnoreCase);
 
+    /// <summary>
     /// Two decodes at a time: each one holds a bundle reader and a decoded RGBA buffer, and the
     /// browser asks for a screenful at once.
+    /// </summary>
     private static readonly SemaphoreSlim DecodeSlots = new(2, 2);
+
+    /// <summary>
+    /// How many artwork requests are in flight right now. <see cref="ArtPrewarm"/> reads it to step
+    /// aside: its own work is the only thing here that may be late without anyone noticing.
+    /// </summary>
+    private static int _pending;
+
+    internal static bool UserWaiting => Volatile.Read(ref _pending) > 0;
 
     public static void MapDashboardArtwork(this WebApplication app)
     {
@@ -35,57 +47,62 @@ public static class DashboardArtwork
             if (id <= 0)
                 return Results.NotFound(new { error = "invalid id" });
 
+            // Once per process: wipe the cache when the game content behind it changed.
+            ArtCache.EnsureFresh(paths, logger);
+
             var normalizedKind = kind.StartsWith("ego", StringComparison.Ordinal) ? "egos" : "identities";
             var variant = NormalizeVariant(ctx.Request.Query["variant"]);
             var refresh = ctx.Request.Query["refresh"] == "1";
 
-            var cachePath = Path.Combine(ArtCacheDir(paths), normalizedKind, $"{id}_{variant}.png");
+            var cachePath = ArtCache.FileFor(paths, normalizedKind, id, variant);
 
-            if (!refresh && File.Exists(cachePath))
-                return await ServeFile(ctx, cachePath);
-
-            var gate = Gates.GetOrAdd(cachePath, _ => new SemaphoreSlim(1, 1));
-            await gate.WaitAsync(ctx.RequestAborted);
+            Interlocked.Increment(ref _pending);
             try
             {
-                // The second waiter finds the first one's file.
                 if (!refresh && File.Exists(cachePath))
                     return await ServeFile(ctx, cachePath);
 
-                await DecodeSlots.WaitAsync(ctx.RequestAborted);
-                ArtworkResult? result;
+                var gate = Gates.GetOrAdd(cachePath, _ => new SemaphoreSlim(1, 1));
+                await gate.WaitAsync(ctx.RequestAborted);
                 try
                 {
-                    result = await Task.Run(
-                        () => ArtworkExtractor.Extract(paths.GameDir, normalizedKind, id, variant,
-                            message => logger.LogInformation("{Message}", message)),
-                        ctx.RequestAborted);
+                    // The second waiter finds the first one's file.
+                    if (!refresh && File.Exists(cachePath))
+                        return await ServeFile(ctx, cachePath);
+
+                    await DecodeSlots.WaitAsync(ctx.RequestAborted);
+                    ArtworkResult? result;
+                    try
+                    {
+                        result = await Task.Run(
+                            () => ArtworkExtractor.Extract(paths.GameDir, normalizedKind, id, variant,
+                                message => logger.LogInformation("{Message}", message)),
+                            ctx.RequestAborted);
+                    }
+                    finally
+                    {
+                        DecodeSlots.Release();
+                    }
+
+                    if (result is null) return Results.NotFound(new { error = "no artwork for this id in the local game data" });
+
+                    // The cache is an optimisation, not a dependency: a full disk must still show
+                    // the picture (and just cost the next visit its decode again).
+                    TryCache(logger, paths, normalizedKind, id, variant, result.Png);
+
+                    return Results.File(result.Png, "image/png", lastModified: SafeLastWriteTime(cachePath));
                 }
                 finally
                 {
-                    DecodeSlots.Release();
+                    gate.Release();
+                    if (gate.CurrentCount == 1) Gates.TryRemove(cachePath, out _);
                 }
-
-                if (result is null) return Results.NotFound(new { error = "no artwork for this id in the local game data" });
-
-                WriteAtomically(cachePath, result.Png);
-                return Results.File(result.Png, "image/png", lastModified: File.GetLastWriteTimeUtc(cachePath));
             }
             finally
             {
-                gate.Release();
-                if (gate.CurrentCount == 1) Gates.TryRemove(cachePath, out _);
+                Interlocked.Decrement(ref _pending);
             }
         });
-    }
-
-    /// Where decoded pictures are kept: next to the save database, because that is the one
-    /// writable directory the server owns in a real installation.
-    private static string ArtCacheDir(LocalPaths paths)
-    {
-        var dataDir = Path.GetDirectoryName(paths.DbPath);
-        var root = string.IsNullOrEmpty(dataDir) ? paths.ContentRoot : dataDir;
-        return Path.Combine(root, "art");
     }
 
     private static async Task<IResult> ServeFile(HttpContext ctx, string path)
@@ -100,18 +117,31 @@ public static class DashboardArtwork
         return Results.File(bytes, "image/png", lastModified: info.LastWriteTimeUtc, enableRangeProcessing: false);
     }
 
-    private static void WriteAtomically(string path, byte[] bytes)
+    private static void TryCache(ILogger logger, LocalPaths paths, string kind, long id, string variant, byte[] png)
     {
-        var dir = Path.GetDirectoryName(path);
-        if (!string.IsNullOrEmpty(dir)) Directory.CreateDirectory(dir);
+        try
+        {
+            ArtCache.Write(paths, kind, id, variant, png);
+        }
+        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
+        {
+            // A full disk: the picture goes out anyway, it just gets decoded again next time.
+            logger.LogWarning("artwork cache: cannot store {Kind}/{Id}: {Message}", kind, id, ex.Message);
+        }
+    }
 
-        // Write-then-rename: a half-written PNG would be served forever otherwise.
-        var temp = path + ".tmp-" + Environment.CurrentManagedThreadId;
-        File.WriteAllBytes(temp, bytes);
-        File.Move(temp, path, overwrite: true);
+    private static DateTime? SafeLastWriteTime(string path)
+    {
+        try
+        {
+            return File.Exists(path) ? File.GetLastWriteTimeUtc(path) : null;
+        }
+        catch (IOException)
+        {
+            return null;
+        }
     }
 
     private static string NormalizeVariant(string? variant) =>
         string.Equals(variant, "gacksung", StringComparison.OrdinalIgnoreCase) ? "gacksung" : "normal";
 }
-
