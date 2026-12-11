@@ -1,3 +1,4 @@
+using System.Globalization;
 using OpenLethe.Server;
 using OpenLethe.Server.Handlers;
 
@@ -192,6 +193,220 @@ public class DashboardTextTests : IDisposable
 
         Assert.Equal([2, 11, 101], items.Select(i => i.id).OrderBy(id => id));
         Assert.Equal("Extraction Ticket", items.Single(i => i.id == 101).name);
+    }
+
+    // --- season addenda --------------------------------------------------------
+    //
+    // The client keeps shipping new content in a seasonal sibling of the base table. Reading only the
+    // exact file name made every newest identity and E.G.O nameless in the editor, which reads as a
+    // bug in the panel rather than in the reader.
+
+    [Fact]
+    public void Personalities_MergeTheSeasonalAddendum()
+    {
+        var game = NewRoot();
+        var dir = LangDir(game, "en");
+        Write(Path.Combine(dir, "EN_Personalities.json"), Personalities("Yi Sang"));
+        Write(Path.Combine(dir, "EN_Personalities-x1p1c1.json"),
+            """{"dataList":[{"id":400025,"title":"Chick Class","name":"Yi Sang"}]}""");
+
+        var rows = DashboardText.Personalities(DashboardText.Find(PathsFor(game), "en"));
+
+        Assert.Equal([10101, 10201, 400025], rows.Select(r => r.id).OrderBy(id => id));
+    }
+
+    [Fact]
+    public void Egos_MergeTheSeasonalAddendum()
+    {
+        var game = NewRoot();
+        var dir = LangDir(game, "en");
+        Write(Path.Combine(dir, "EN_Egos.json"), """{"dataList":[{"id":20101,"name":"Crow's Eye View"}]}""");
+        Write(Path.Combine(dir, "EN_Egos-a1c9p3.json"),
+            """{"dataList":[{"id":201011,"name":"Crow's Eye View (cinematic)"}]}""");
+        // Must not be folded in: E.G.O gifts are a different table that merely starts the same way.
+        Write(Path.Combine(dir, "EN_EGOgift_lcbcheckup-re.json"), """{"dataList":[{"id":9999,"name":"Nope"}]}""");
+
+        var egos = DashboardText.Egos(DashboardText.Find(PathsFor(game), "en"));
+
+        Assert.Equal([20101, 201011], egos.Select(e => e.id).OrderBy(id => id));
+    }
+
+    // --- per-id English fallback -----------------------------------------------
+    //
+    // A translation pack and the game it translates are separate downloads, so the pack lags a
+    // banner behind. Those ids used to print as bare numbers in the editor.
+
+    [Fact]
+    public void PersonalitiesMerged_KeepsThePacksWording_AndFillsGapsFromEnglish()
+    {
+        var game = NewRoot();
+        Write(Path.Combine(LangDir(game, "en"), "EN_Personalities.json"),
+            """{"dataList":[{"id":10101,"title":"LCB Sinner","name":"Yi Sang"},{"id":10516,"title":"Heishou Pack","name":"Meursault"}]}""");
+        Write(Path.Combine(SetDir(game, "MyPack"), "Personalities.json"),
+            """{"dataList":[{"id":10101,"title":"罗盘","name":"李箱"}]}""");
+
+        var paths = PathsFor(game);
+        var rows = DashboardText.PersonalitiesMerged(paths, DashboardText.Find(paths, "MyPack"));
+
+        Assert.Equal(2, rows.Count);
+        Assert.Equal("罗盘", rows.Single(r => r.id == 10101).title);
+        Assert.Equal("Heishou Pack", rows.Single(r => r.id == 10516).title);
+    }
+
+    [Fact]
+    public void EgosMerged_KeepsThePacksWording_AndFillsGapsFromEnglish()
+    {
+        var game = NewRoot();
+        Write(Path.Combine(LangDir(game, "en"), "EN_Egos.json"),
+            """{"dataList":[{"id":20101,"name":"Crow's Eye View"},{"id":20811,"name":"Tears of the Tarnished Blood"}]}""");
+        // A pack is only offered when it carries a name table; the E.G.O table is the thing under test.
+        Write(Path.Combine(SetDir(game, "MyPack"), "Personalities.json"), Personalities("李箱"));
+        Write(Path.Combine(SetDir(game, "MyPack"), "Egos.json"), """{"dataList":[{"id":20101,"name":"乌瞰刀"}]}""");
+
+        var paths = PathsFor(game);
+        var rows = DashboardText.EgosMerged(paths, DashboardText.Find(paths, "MyPack"));
+
+        Assert.Equal("乌瞰刀", rows.Single(r => r.id == 20101).name);
+        Assert.Equal("Tears of the Tarnished Blood", rows.Single(r => r.id == 20811).name);
+    }
+
+    [Fact]
+    public void MergedTables_DoNotMutateTheCachedTables()
+    {
+        // ReadMany hands out fresh lists but caches the per-file parse, so merging must not write
+        // into what the next request reads.
+        var game = NewRoot();
+        Write(Path.Combine(LangDir(game, "en"), "EN_Egos.json"), """{"dataList":[{"id":20101,"name":"A"}]}""");
+        Write(Path.Combine(SetDir(game, "MyPack"), "Egos.json"), """{"dataList":[{"id":20101,"name":"B"}]}""");
+
+        var paths = PathsFor(game);
+        var pack = DashboardText.Find(paths, "MyPack");
+        Assert.Single(DashboardText.EgosMerged(paths, pack));
+        Assert.Single(DashboardText.EgosMerged(paths, pack));
+    }
+
+    // --- id -> sinner ----------------------------------------------------------
+
+    [Theory]
+    [InlineData(10101, 1)]
+    [InlineData(11217, 12)]
+    [InlineData(9999, 99)] // a guest identity, not one of the twelve
+    public void SinnerOfIdentity_ReadsTheCharactersDigits(long id, long sinner) =>
+        Assert.Equal(sinner, DashboardText.SinnerOfIdentity(id));
+
+    [Theory]
+    [InlineData(20101, 1)]    // five digits: 2 | 01 | 01
+    [InlineData(20811, 8)]
+    [InlineData(21211, 12)]
+    [InlineData(201011, 1)]   // six digits (Battle Cinematic E.G.O): 2 | 01 | 011
+    [InlineData(203011, 3)]
+    [InlineData(205011, 5)]
+    [InlineData(206011, 6)]
+    [InlineData(211011, 11)]
+    public void SinnerOfEgo_FollowsTheMagnitude(long id, long sinner) =>
+        Assert.Equal(sinner, DashboardText.SinnerOfEgo(id));
+
+    [Fact]
+    public void StripMarkup_RemovesTheClientsRichText()
+    {
+        Assert.Equal("凯尔希", DashboardText.StripMarkup("""<color=#9ea77d><link="Kal'tsit">凯尔希</color></link>"""));
+        Assert.Equal("二阶堂希罗", DashboardText.StripMarkup("二阶堂希罗"));
+        Assert.Equal("", DashboardText.StripMarkup(null));
+        Assert.Equal("", DashboardText.StripMarkup("   "));
+    }
+
+    // --- interface language ----------------------------------------------------
+
+    [Theory]
+    [InlineData("zh", "zh")]
+    [InlineData("zh-CN", "zh")]
+    [InlineData("zh-Hans", "zh")]
+    [InlineData("zh-Hant", "zh")]
+    [InlineData("en-US", "en")]
+    [InlineData("ja-JP", "en")]
+    [InlineData("", "en")]
+    public void UiIdFor_MapsEveryTagOntoTheTwoThePanelHas(string tag, string expected) =>
+        Assert.Equal(expected, DashboardText.UiIdFor(tag));
+
+    [Fact]
+    public void UiDefault_FollowsTheLaunchersTag()
+    {
+        var game = NewRoot();
+        Write(Path.Combine(game, "launcher.json"), """{"ServerPort":5180,"Language":"en-US"}""");
+
+        Assert.Equal(("en", "launcher"), DashboardText.UiDefault(PathsFor(game)));
+    }
+
+    [Fact]
+    public void UiDefault_OfAuto_FollowsTheSystemCulture()
+    {
+        var game = NewRoot();
+        Write(Path.Combine(game, "launcher.json"), """{"Language":"auto"}""");
+
+        var expected = DashboardText.UiIdFor(CultureInfo.CurrentUICulture.Name.Length > 0
+            ? CultureInfo.CurrentUICulture.Name
+            : CultureInfo.CurrentUICulture.TwoLetterISOLanguageName);
+
+        Assert.Equal((expected, "auto"), DashboardText.UiDefault(PathsFor(game)));
+    }
+
+    [Fact]
+    public void UiDefault_WithoutALauncherFile_FollowsTheSystemCulture()
+    {
+        var game = NewRoot();
+
+        var (id, source) = DashboardText.UiDefault(PathsFor(game));
+
+        Assert.Contains(id, new[] { "zh", "en" });
+        Assert.Equal("system", source);
+    }
+
+    [Fact]
+    public void UiDefault_OfAnUnreadableLauncher_StillAnswers()
+    {
+        var game = NewRoot();
+        Write(Path.Combine(game, "launcher.json"), "{ not json");
+
+        var (id, _) = DashboardText.UiDefault(PathsFor(game));
+
+        Assert.Contains(id, new[] { "zh", "en" });
+    }
+
+    // --- default text language, with provenance --------------------------------
+
+    [Fact]
+    public void Default_ReportsTheGameConfigAsItsSource()
+    {
+        var game = NewRoot();
+        Write(Path.Combine(LangDir(game, "en"), "EN_Personalities.json"), Personalities("Yi Sang"));
+        Write(Path.Combine(SetDir(game, "MyPack"), "Personalities.json"), Personalities("李箱"));
+        Write(Path.Combine(SetDir(game, "config.json")), """{"lang":"MyPack"}""");
+
+        Assert.Equal(("MyPack", "config"), DashboardText.Default(PathsFor(game)));
+    }
+
+    [Fact]
+    public void Default_ReportsEnglish_WhenThereIsNoInstalledChoice()
+    {
+        var game = NewRoot();
+        Write(Path.Combine(LangDir(game, "en"), "EN_Personalities.json"), Personalities("Yi Sang"));
+
+        Assert.Equal(("en", "english"), DashboardText.Default(PathsFor(game)));
+    }
+
+    [Fact]
+    public void Default_ReportsNone_WhenTheMachineHasNoLocalisation()
+    {
+        var paths = new LocalPaths
+        {
+            ContentRoot = Path.Combine(Path.GetTempPath(), "ol-no-game-" + Guid.NewGuid().ToString("N")[..8]),
+            DbPath = Path.Combine(Path.GetTempPath(), "ol-no-game.db"),
+            StaticDataDir = Path.Combine(Path.GetTempPath(), "ol-no-game-static-" + Guid.NewGuid().ToString("N")[..8]),
+            ModFilesDir = string.Empty,
+            GameDir = "",
+        };
+
+        Assert.Equal(("en", "none"), DashboardText.Default(paths));
     }
 }
 

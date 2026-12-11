@@ -92,7 +92,7 @@ public sealed class ArtPrewarm(
                 try
                 {
                     var result = await Task.Run(
-                        () => RunLowPriority(() => ArtworkExtractor.Extract(paths.GameDir, job.Kind, job.Id, job.Variant)),
+                        () => RunLowPriority(() => ArtworkExtractor.Extract(paths, job.Kind, job.Id, job.Variant)),
                         stoppingToken);
 
                     if (result is null)

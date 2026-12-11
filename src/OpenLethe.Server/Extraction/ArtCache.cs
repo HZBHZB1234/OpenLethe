@@ -156,6 +156,10 @@ internal static class ArtCache
                 .Append(exists ? info.LastWriteTimeUtc.Ticks : 0);
         }
 
+        // Mod-supplied pictures (a custom identity's card art) are inputs too: installing, removing
+        // or overwriting a mod has to invalidate whatever was cached from it. Empty without mods.
+        stamp.Append("\nmods=").Append(ModContent.Stamp(paths));
+
         return stamp.ToString();
     }
 

@@ -248,8 +248,77 @@ public class DashboardEndpointTests(SqliteFixture db)
     // Upstream minted a short-lived token here and refused to mint one from another. There is
     // nothing to refresh now: any call returns the local account's token, with or without a body.
     [SkippableFact]
-    public async Task AuthToken_ReturnsALocalToken_ForAnyBody()
+    public async Task EgosLocalize_CoversEveryOwnedEgo_WithItsSinner()
     {
+        db.RequireDb();
+        await using var c = await NewClientAsync(db);
+
+        var owned = (await PostAsync(c.Http, "/dashboard/egos", new { token = c.Jwt }))
+            .GetProperty("list").EnumerateArray()
+            .Select(x => x.GetProperty("ego_id").GetInt64())
+            .OrderBy(id => id)
+            .ToList();
+
+        var resp = await c.Http.PostAsJsonAsync("/dashboard/egos/localize", new { token = c.Jwt });
+        Assert.Equal(HttpStatusCode.OK, resp.StatusCode);
+        var rows = JsonDocument.Parse(await resp.Content.ReadAsStringAsync()).RootElement;
+
+        // One row per owned E.G.O, id-ordered - not one per localisation-table entry, which left the
+        // ids no table names without a sinner and therefore ungroupable in the editor.
+        Assert.Equal(owned, rows.EnumerateArray().Select(x => x.GetProperty("id").GetInt64()));
+        Assert.All(rows.EnumerateArray(), row =>
+        {
+            var sinner = row.GetProperty("sinner_id").GetInt64();
+            Assert.InRange(sinner, 1, 12);
+        });
+    }
+
+    // A translation pack routinely lags a banner behind, and the panel used to print the newest
+    // identities as bare ids. The merged table takes them from the official English one.
+    [SkippableFact]
+    public async Task PersonalitiesLocalize_NamesEveryOwnedIdentity()
+    {
+        db.RequireDb();
+        await using var c = await NewClientAsync(db);
+
+        var owned = (await PostAsync(c.Http, "/dashboard/personalities", new { token = c.Jwt }))
+            .GetProperty("list").EnumerateArray()
+            .Select(x => x.GetProperty("personality_id").GetInt64())
+            .ToList();
+
+        var resp = await c.Http.PostAsJsonAsync("/dashboard/personalities/localize", new { token = c.Jwt });
+        Assert.Equal(HttpStatusCode.OK, resp.StatusCode);
+        var named = JsonDocument.Parse(await resp.Content.ReadAsStringAsync()).RootElement
+            .EnumerateArray()
+            .Where(x => (x.GetProperty("title").GetString() ?? "").Length > 0)
+            .Select(x => x.GetProperty("id").GetInt64())
+            .ToHashSet();
+
+        Assert.All(owned, id => Assert.Contains(id, named));
+    }
+
+    [SkippableFact]
+    public async Task Languages_ReportTheUiDefaultAndWhereItCameFrom()
+    {
+        db.RequireDb();
+        await using var c = await NewClientAsync(db);
+
+        var body = await PostAsync(c.Http, "/dashboard/languages", new { token = c.Jwt });
+
+        Assert.Contains(body.GetProperty("uiDefault").GetString(), new[] { "zh", "en" });
+        Assert.Contains(body.GetProperty("uiDefaultSource").GetString(),
+            new[] { "launcher", "auto", "system" });
+        Assert.Contains(body.GetProperty("defaultSource").GetString(),
+            new[] { "config", "english", "first", "none" });
+        // The picker the front end builds still comes from these two lists.
+        Assert.True(body.GetProperty("text").GetArrayLength() > 0);
+        Assert.Equal(2, body.GetProperty("ui").GetArrayLength());
+    }
+
+    // Upstream minted a short-lived token here and refused to mint one from another. There is
+    // nothing to refresh now: any call returns the local account's token, with or without a body.
+    [SkippableFact]
+    public async Task AuthToken_ReturnsALocalToken_ForAnyBody()    {
         db.RequireDb();
         await using var c = await NewClientAsync(db);
 

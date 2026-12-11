@@ -5,6 +5,7 @@ using OpenLethe.Data;
 using OpenLethe.Resources;
 using OpenLethe.Server.Auth;
 using OpenLethe.Server.Defaults;
+using OpenLethe.Server.Extraction;
 using OpenLethe.Server.Wire;
 
 namespace OpenLethe.Server.Handlers;
@@ -127,9 +128,14 @@ public static class DashboardEndpoints
         app.MapPost("/dashboard/languages", Route((_, _, ctx) =>
         {
             var paths = ctx.RequestServices.GetRequiredService<LocalPaths>();
+            var text = DashboardText.Default(paths);
+            var ui = DashboardText.UiDefault(paths);
             return Task.FromResult(Json(new LanguagesResponse
             {
-                @default = DashboardText.DefaultId(paths),
+                @default = text.Id,
+                defaultSource = text.Source,
+                uiDefault = ui.Id,
+                uiDefaultSource = ui.Source,
                 text = DashboardText.Sources(paths)
                     .Select(s => new TextLanguageOption { id = s.Id, label = s.Label, kind = s.Kind })
                     .ToList(),
@@ -139,8 +145,11 @@ public static class DashboardEndpoints
 
         app.MapPost("/dashboard/personalities/localize", Route((account, body, ctx) =>
         {
-            var source = DashboardText.Find(ctx.RequestServices.GetRequiredService<LocalPaths>(), LangOf(body));
-            var personalities = DashboardText.Personalities(source);
+            var paths = ctx.RequestServices.GetRequiredService<LocalPaths>();
+            var source = DashboardText.Find(paths, LangOf(body));
+            // Merged: the pack's wording, plus any id only the official English table names (a pack
+            // and the game it translates are separate downloads, so the pack lags a banner behind).
+            var personalities = DashboardText.PersonalitiesMerged(paths, source);
             var sinnerNames = DashboardText.SinnerNames(personalities);
 
             // SortedDictionary matches Rust's BTreeMap: custom entries override the
@@ -152,20 +161,26 @@ public static class DashboardEndpoints
                 byId[row.id] = new IdentityLocalizeFormat
                 {
                     id = row.id,
-                    title = row.title,
-                    name = row.name,
-                    sinner_id = (row.id / 100) % 100,
+                    // Rich text is the client's own markup and the panel draws plain text.
+                    title = DashboardText.StripMarkup(row.title),
+                    name = DashboardText.StripMarkup(row.name),
+                    sinner_id = DashboardText.SinnerOfIdentity(row.id),
                 };
             }
 
             foreach (var custom in AccountFields.Get<List<CustomIdentity>>(account.CustomIdentities) ?? new())
             {
+                // A custom identity is in no table the client ships: the mod that adds it carries the
+                // text (custom_limbus_locale/…) and, when the upload left it at 0, the characterId too.
+                var mod = ModContent.Find(paths, custom.id);
+                var characterId = custom.characterId != 0 ? custom.characterId : mod?.CharacterId ?? 0;
+
                 byId[custom.id] = new IdentityLocalizeFormat
                 {
                     id = custom.id,
-                    title = "",
-                    name = SinnerName(sinnerNames, custom.characterId),
-                    sinner_id = custom.characterId,
+                    title = DashboardModText.Title(mod, source),
+                    name = SinnerName(sinnerNames, characterId),
+                    sinner_id = characterId,
                     custom = true,
                 };
             }
@@ -176,24 +191,34 @@ public static class DashboardEndpoints
         // Fork-only addition, same shape as the identity table above: the official E.G.O page can
         // only print raw ego ids because upstream never exposed their names. The localisation
         // tables have them, so hand them to the editor the same way the identities get their titles.
-        app.MapPost("/dashboard/egos/localize", Route((_, body, ctx) =>
+        app.MapPost("/dashboard/egos/localize", Route((account, body, ctx) =>
         {
-            var source = DashboardText.Find(ctx.RequestServices.GetRequiredService<LocalPaths>(), LangOf(body));
-            var sinnerNames = DashboardText.SinnerNames(DashboardText.Personalities(source));
+            var paths = ctx.RequestServices.GetRequiredService<LocalPaths>();
+            var source = DashboardText.Find(paths, LangOf(body));
+            var sinnerNames = DashboardText.SinnerNames(DashboardText.PersonalitiesMerged(paths, source));
+            var names = DashboardText.EgosMerged(paths, source)
+                .GroupBy(ego => ego.id)
+                .ToDictionary(group => group.Key, group => group.Last().name);
 
-            var egos = DashboardText.Egos(source)
-                .Select(ego =>
+            // One row per E.G.O the account owns, not per table entry: the editor joins this by id,
+            // and an id no table names still needs its sinner or its card cannot be grouped at all.
+            var egos = AccountDefaults.DeriveEgos(account)
+                .Select(ego => ego.ego_id)
+                .Distinct()
+                .OrderBy(id => id)
+                .Select(id =>
                 {
-                    var sinnerId = (ego.id / 100) % 100;
+                    var sinnerId = DashboardText.SinnerOfEgo(id);
                     return new EgoLocalizeFormat
                     {
-                        id = ego.id,
-                        name = ego.name,
+                        id = id,
+                        name = names.GetValueOrDefault(id, ""),
                         sinner_id = sinnerId,
                         sinner = SinnerName(sinnerNames, sinnerId),
                     };
                 })
                 .ToList();
+
             return Task.FromResult(Json(egos));
         }));
 
@@ -433,6 +458,13 @@ public static class DashboardEndpoints
     {
         /// The player's active translation set, so the panel opens in the game's language.
         public string @default = "en";
+        /// Where that default came from: config | english | first | none (see DashboardText.Default).
+        public string defaultSource = "none";
+        /// The panel's own wording language (zh | en) and where it came from: launcher | auto | system.
+        /// A separate choice from the text language - wanting English chrome with Korean names is a
+        /// reasonable thing to want, and the panel's copy only exists in those two.
+        public string uiDefault = "en";
+        public string uiDefaultSource = "system";
         public List<TextLanguageOption> text = [];
         public List<UiLanguageOption> ui = [];
     }

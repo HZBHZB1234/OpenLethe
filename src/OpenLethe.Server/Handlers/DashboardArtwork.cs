@@ -75,7 +75,7 @@ public static class DashboardArtwork
                     try
                     {
                         result = await Task.Run(
-                            () => ArtworkExtractor.Extract(paths.GameDir, normalizedKind, id, variant,
+                            () => ArtworkExtractor.Extract(paths, normalizedKind, id, variant,
                                 message => logger.LogInformation("{Message}", message)),
                             ctx.RequestAborted);
                     }

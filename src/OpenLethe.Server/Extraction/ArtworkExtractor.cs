@@ -1,6 +1,8 @@
 using AssetsTools.NET;
 using AssetsTools.NET.Extra;
 using AssetsTools.NET.Texture;
+using System.Buffers.Binary;
+using System.Globalization;
 using PortableLethe.UnityData;
 
 namespace OpenLethe.Server.Extraction;
@@ -55,6 +57,53 @@ public static class ArtworkExtractor
         var slash = key.LastIndexOf('/');
         var leaf = slash >= 0 ? key[(slash + 1)..] : key;
         return leaf.EndsWith(".png", StringComparison.OrdinalIgnoreCase) ? leaf[..^4] : leaf;
+    }
+
+    /// <summary>
+    /// The picture for one id: a mod's own PNG first, then the game's bundles.
+    ///
+    /// The order is not negotiable. A custom identity's id is invented by the mod author, so it is in
+    /// no addressables catalog and no bundle: the only picture that exists is the PNG the mod ships
+    /// in custom_sprites (see <see cref="ModContent"/>). For every shipped id there is no such file
+    /// and this costs one failed dictionary lookup.
+    /// </summary>
+    public static ArtworkResult? Extract(LocalPaths paths, string kind, long id, string? variant,
+        Action<string>? log = null)
+    {
+        if (id <= 0) return null;
+
+        var sprite = ModContent.Sprite(paths, kind, id);
+        if (ModContent.IsServablePng(sprite, out var size))
+        {
+            try
+            {
+                var png = File.ReadAllBytes(sprite!);
+                var (width, height) = PngSize(png);
+                log?.Invoke($"[art] '{kind}/{id}' <- {sprite} ({width}x{height}, {size} bytes, from a mod)");
+                return new ArtworkResult(png, width, height,
+                    Path.GetFileNameWithoutExtension(sprite!) ?? id.ToString(CultureInfo.InvariantCulture), sprite!);
+            }
+            catch (IOException ex)
+            {
+                log?.Invoke($"[art] '{sprite}' unreadable: {ex.Message}");
+            }
+            catch (UnauthorizedAccessException ex)
+            {
+                log?.Invoke($"[art] '{sprite}' unreadable: {ex.Message}");
+            }
+        }
+
+        return Extract(paths.GameDir, kind, id, variant, log);
+    }
+
+    /// Width/height out of a PNG's IHDR chunk, for a picture that is served as-is. Zero when the
+    /// header is not a PNG (the caller has already checked the signature, so this is belt and braces).
+    internal static (int Width, int Height) PngSize(byte[] png)
+    {
+        if (png.Length < 24) return (0, 0);
+        int width = BinaryPrimitives.ReadInt32BigEndian(png.AsSpan(16, 4));
+        int height = BinaryPrimitives.ReadInt32BigEndian(png.AsSpan(20, 4));
+        return (Math.Max(width, 0), Math.Max(height, 0));
     }
 
     /// <summary>

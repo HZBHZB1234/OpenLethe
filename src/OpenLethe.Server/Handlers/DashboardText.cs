@@ -1,5 +1,7 @@
 using System.Collections.Concurrent;
+using System.Globalization;
 using System.Text.Json;
+using System.Text.RegularExpressions;
 
 namespace OpenLethe.Server.Handlers;
 
@@ -121,7 +123,15 @@ public static class DashboardText
     }
 
     /// The player's configured language set, so the panel opens in the language the game runs in.
-    public static string DefaultId(LocalPaths paths)
+    public static string DefaultId(LocalPaths paths) => Default(paths).Id;
+
+    /// <summary>
+    /// The default text language plus where it came from - the panel offers the same list either way,
+    /// but "config" is the game's own choice, "english" is the fallback when that set is not installed
+    /// (or there is no config at all), "first" means not even English was found, and "none" means this
+    /// machine has no localisation whatsoever.
+    /// </summary>
+    public static (string Id, string Source) Default(LocalPaths paths)
     {
         var langRoot = LangRoot(paths);
         if (langRoot is not null)
@@ -139,27 +149,161 @@ public static class DashboardText
                         var value = lang.GetString();
                         if (!string.IsNullOrWhiteSpace(value)
                             && Sources(paths).Any(s => s.Id.Equals(value, StringComparison.OrdinalIgnoreCase)))
-                            return value;
+                            return (value, "config");
                     }
                 }
             }
             catch (JsonException) { }
             catch (IOException) { }
+            catch (UnauthorizedAccessException) { }
         }
 
         var sources = Sources(paths);
         var english = sources.FirstOrDefault(s => s.Id.Equals("en", StringComparison.OrdinalIgnoreCase));
-        return english?.Id ?? sources.FirstOrDefault()?.Id ?? "en";
+        if (english is not null) return (english.Id, "english");
+
+        var first = sources.FirstOrDefault();
+        return first is not null ? (first.Id, "first") : ("en", "none");
+    }
+
+    // --- interface language -----------------------------------------------------
+
+    /// <summary>
+    /// The language the panel's own wording is in - a separate choice from the text language, because
+    /// the copy exists in Chinese and English only.
+    ///
+    /// Resolution, in order: the framework's launcher.json "Language" when it names a concrete tag;
+    /// the system UI language when it says "auto" (the documented default) or the file is absent; and
+    /// English when that is not Chinese. The server is started by the launcher, so
+    /// CultureInfo.CurrentUICulture carries the same value the native start page resolves - both come
+    /// from GetUserDefaultUILanguage. Before this, the panel simply assumed Chinese.
+    /// </summary>
+    public static (string Id, string Source) UiDefault(LocalPaths paths)
+    {
+        var configured = LauncherLanguage(paths);
+        if (!string.IsNullOrWhiteSpace(configured)
+            && !configured.Equals("auto", StringComparison.OrdinalIgnoreCase))
+            return (UiIdFor(configured), "launcher");
+
+        var culture = CultureInfo.CurrentUICulture;
+        var tag = culture.Name.Length > 0 ? culture.Name : culture.TwoLetterISOLanguageName;
+        return (UiIdFor(tag), string.IsNullOrWhiteSpace(configured) ? "system" : "auto");
+    }
+
+    /// "zh", "zh-CN", "zh-Hans", "zh-Hant" -> "zh"; anything else -> "en". The panel ships two.
+    internal static string UiIdFor(string? tag) =>
+        (tag ?? "").Trim().StartsWith("zh", StringComparison.OrdinalIgnoreCase) ? "zh" : "en";
+
+    /// <summary>
+    /// The "Language" key of the framework's launcher.json, or null when there is none. The file sits
+    /// at the root of the PortableLethe folder, which is this server's content root in a real install;
+    /// a bare `dotnet run` has no such file and follows the system instead.
+    /// </summary>
+    internal static string? LauncherLanguage(LocalPaths paths)
+    {
+        if (string.IsNullOrWhiteSpace(paths.ContentRoot)) return null;
+
+        try
+        {
+            var file = Path.Combine(paths.ContentRoot, "launcher.json");
+            if (!File.Exists(file)) return null;
+
+            using var stream = File.OpenRead(file);
+            using var doc = JsonDocument.Parse(stream);
+            if (doc.RootElement.TryGetProperty("Language", out var lang)
+                && lang.ValueKind == JsonValueKind.String)
+            {
+                var value = lang.GetString();
+                if (!string.IsNullOrWhiteSpace(value)) return value.Trim();
+            }
+        }
+        catch (JsonException) { }
+        catch (IOException) { }
+        catch (UnauthorizedAccessException) { }
+
+        return null;
     }
 
     // --- tables ----------------------------------------------------------------
 
-    public static List<PersonalityRow> Personalities(Source source) => Read<PersonalityRow>(source, "Personalities");
+    /// Every Personality* row of the source, addenda included. ReadMany rather than Read because the
+    /// client keeps shipping identities in a seasonal sibling ("Personalities-x1p1c1.json") that the
+    /// base table never contains - the same shape Items has had all along.
+    public static List<PersonalityRow> Personalities(Source source) => ReadMany<PersonalityRow>(source, "Personalities");
 
-    public static List<NameRow> Egos(Source source) => Read<NameRow>(source, "Egos");
+    /// Every Ego* row of the source, addenda included ("Egos-a1c9p3.json" holds the Battle Cinematic
+    /// E.G.O, which the base table does not list).
+    public static List<NameRow> Egos(Source source) => ReadMany<NameRow>(source, "Egos");
 
     /// Every Items*.json in the source, flattened: the base table plus the per-season addenda.
     public static List<NameRow> Items(Source source) => ReadMany<NameRow>(source, "Items");
+
+    /// <summary>
+    /// The source's identities plus any id only the official English table names.
+    ///
+    /// A translation pack and the game it translates are separate downloads, so the pack routinely
+    /// lags a banner behind: with LLC_zh-CN selected, 10516 (Heishou Pack) and 11018 (Night Drifter)
+    /// are owned but unnamed, and their cards print a bare number. Falling back per id - not per file
+    /// - keeps the pack's wording everywhere it exists.
+    /// </summary>
+    public static List<PersonalityRow> PersonalitiesMerged(LocalPaths paths, Source source)
+    {
+        var rows = Personalities(source);
+        var english = EnglishSource(paths, source);
+        if (english is null) return rows;
+
+        var known = rows.Select(row => row.id).ToHashSet();
+        rows.AddRange(Personalities(english).Where(row => known.Add(row.id)));
+        return rows;
+    }
+
+    /// The same per-id English fallback for the E.G.O name table (20811 is in the client's own table
+    /// but in no Chinese pack on this machine).
+    public static List<NameRow> EgosMerged(LocalPaths paths, Source source)
+    {
+        var rows = Egos(source);
+        var english = EnglishSource(paths, source);
+        if (english is null) return rows;
+
+        var known = rows.Select(row => row.id).ToHashSet();
+        rows.AddRange(Egos(english).Where(row => known.Add(row.id)));
+        return rows;
+    }
+
+    /// The official English source, unless that is already the one being read.
+    private static Source? EnglishSource(LocalPaths paths, Source source) =>
+        source.Id.Equals("en", StringComparison.OrdinalIgnoreCase)
+            ? null
+            : Sources(paths).FirstOrDefault(s => s.Id.Equals("en", StringComparison.OrdinalIgnoreCase));
+
+    /// A shipped identity id -> its sinner: 10101 -> 1. Custom identities carry an explicit
+    /// characterId instead (their ids are six or seven digits), so this only sees shipped ids.
+    public static long SinnerOfIdentity(long id) => (id / 100) % 100;
+
+    /// <summary>
+    /// An E.G.O id -> its sinner: 20101 -> 1, and 201011 -> 1 as well.
+    ///
+    /// The six-digit ids (Battle Cinematic E.G.O) are one digit wider than the five-digit ones, so a
+    /// fixed /100 divisor reads 201011 as Sinclair(10), 203011 as sinner 30 and 205011 as 50 - i.e.
+    /// the wrong tab, or none at all. The divisor follows the magnitude of the id instead, which is
+    /// what the client does too.
+    /// </summary>
+    public static long SinnerOfEgo(long id)
+    {
+        var divisor = 100L;
+        while (id / divisor >= 1000) divisor *= 10;
+        return (id / divisor) % 100;
+    }
+
+    /// <summary>
+    /// Unity rich text ("&lt;color=#9ea77d&gt;&lt;link="Kal'tsit"&gt;凯尔希&lt;/color&gt;&lt;/link&gt;")
+    /// is markup for the client's own text renderer, and mod authors use it freely. The panel prints
+    /// plain text, so the tags have to go - otherwise the card shows them literally.
+    /// </summary>
+    public static string StripMarkup(string? text) =>
+        string.IsNullOrEmpty(text) ? "" : Markup.Replace(text, "").Trim();
+
+    private static readonly Regex Markup = new("<[^>]*>", RegexOptions.Compiled);
 
     /// sinner_id -> display name, taken from the identity table itself, so it follows the language
     /// instead of the Latin names hard-coded in the server.
@@ -168,35 +312,11 @@ public static class DashboardText
         var names = new Dictionary<long, string>();
         foreach (var row in personalities)
         {
-            var sinnerId = (row.id / 100) % 100;
+            var sinnerId = SinnerOfIdentity(row.id);
             if (names.ContainsKey(sinnerId) || string.IsNullOrWhiteSpace(row.name)) continue;
             names[sinnerId] = row.name;
         }
         return names;
-    }
-
-    private static List<T> Read<T>(Source source, string table) where T : class
-    {
-        // The empty source Find() hands back when a machine has no localisation at all.
-        if (string.IsNullOrEmpty(source.Directory) || !Directory.Exists(source.Directory)) return [];
-
-        foreach (var candidate in new[] { source.Prefix + table + ".json", table + ".json" })
-        {
-            var path = Path.Combine(source.Directory, candidate);
-            if (File.Exists(path)) return Parse<T>(path);
-        }
-
-        // Some packs keep the tables one level down; match on the file name only.
-        foreach (var file in Directory.EnumerateFiles(source.Directory, "*.json", SearchOption.AllDirectories))
-        {
-            var leaf = Path.GetFileName(file);
-            if (!leaf.Equals(table + ".json", StringComparison.OrdinalIgnoreCase)
-                && !leaf.Equals(source.Prefix + table + ".json", StringComparison.OrdinalIgnoreCase))
-                continue;
-            return Parse<T>(file);
-        }
-
-        return [];
     }
 
     private static List<T> ReadMany<T>(Source source, string prefix) where T : class
