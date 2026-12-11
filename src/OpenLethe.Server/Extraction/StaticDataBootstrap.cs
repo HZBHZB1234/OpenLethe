@@ -72,15 +72,29 @@ public static class StaticDataBootstrap
                 paths.StaticDataDir);
 
             Directory.CreateDirectory(paths.StaticDataDir);
+
+            // Only THIS is reported to the dashboard window, and only while it runs: the scan and
+            // the copies around it happen on every launch, but this is the phase that can take a
+            // minute - and while it runs, /health cannot answer yet (the server has not called
+            // app.RunAsync), so the window would otherwise show one frozen "starting the server".
+            // Labelling the whole method instead made every ordinary launch claim to unpack.
+            StartupProgress.Stage("static-data");
             try
             {
-                info = extractor.Extract(paths.GameDir!, paths.StaticDataDir,
-                    m => logger.LogInformation("{Message}", m));
+                try
+                {
+                    info = extractor.Extract(paths.GameDir!, paths.StaticDataDir,
+                        m => logger.LogInformation("{Message}", m));
+                }
+                catch (Exception e)
+                {
+                    logger.LogWarning("Static data extraction failed: {Message}", e.Message);
+                    info = StaticDataExtractInfo.None;
+                }
             }
-            catch (Exception e)
+            finally
             {
-                logger.LogWarning("Static data extraction failed: {Message}", e.Message);
-                info = StaticDataExtractInfo.None;
+                StartupProgress.Clear();
             }
 
             if (info.FilesWritten > 0)

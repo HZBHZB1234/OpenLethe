@@ -26,6 +26,11 @@ public sealed class LocalPaths
     /// Empty when unknown: the server then logs that it cannot extract and keeps starting.
     public required string GameDir { get; init; }
 
+    /// Where <see cref="StartupProgress"/> reports what the server is doing before /health can
+    /// answer: &lt;PORTABLELETHE_ROOT&gt;\state\server-startup.txt. Null when the framework did
+    /// not start this process (a bare `dotnet run`), because then there is no window to tell.
+    public string? StartupProgressPath { get; init; }
+
     public static LocalPaths Resolve(IConfiguration cfg, IHostEnvironment env)
     {
         var root = env.ContentRootPath;
@@ -38,6 +43,10 @@ public sealed class LocalPaths
 
         var gameDir = Env("LIMBUS_GAME_DIR") ?? cfg["GameDir"];
 
+        // The framework exports its own root before starting us; state\ is where it watches for
+        // progress (see StartupProgress). Absent = standalone run, no reporter.
+        var frameworkRoot = Env("PORTABLELETHE_ROOT");
+
         return new LocalPaths
         {
             ContentRoot = root,
@@ -45,6 +54,9 @@ public sealed class LocalPaths
             StaticDataDir = Dir(cfg, root, "STATIC_DATA_DIR", "StaticDataDir", "static"),
             ModFilesDir = Dir(cfg, root, "MOD_FILES_DIR", "ModFilesDir", "modfiles"),
             GameDir = string.IsNullOrWhiteSpace(gameDir) ? "" : Absolute(gameDir, root),
+            StartupProgressPath = string.IsNullOrWhiteSpace(frameworkRoot)
+                ? null
+                : Path.Combine(Absolute(frameworkRoot, root), "state", "server-startup.txt"),
         };
     }
 

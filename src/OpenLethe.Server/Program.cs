@@ -48,6 +48,11 @@ builder.WebHost.UseUrls(urls);
 var paths = LocalPaths.Resolve(builder.Configuration, builder.Environment);
 builder.Services.AddSingleton(paths);
 
+// Progress channel for the launcher's dashboard window (see StartupProgress): the window can
+// only show one sentence per state, and the slowest part of startup happens before Kestrel
+// binds, i.e. while /health cannot answer yet.
+StartupProgress.Initialize(paths.StartupProgressPath);
+
 var dbDirectory = Path.GetDirectoryName(paths.DbPath);
 if (!string.IsNullOrEmpty(dbDirectory)) Directory.CreateDirectory(dbDirectory);
 
@@ -154,6 +159,12 @@ catch (Exception e)
 
 // Static data: point the reader at the local directory, extracting from the Unity cache when
 // it is empty. Never fatal - a missing checkout is logged with instructions and the server runs.
+//
+// The slow part of this call (rewriting every table after a game patch, 20-40 s and more with
+// the game competing for the disk) happens BEFORE app.RunAsync(), i.e. while /health cannot
+// answer yet. The bootstrap reports that phase itself (StartupProgress) - unconditionally
+// labelling the whole call would make every single launch claim it was unpacking something,
+// because the cheap part of it (scan, sync) runs every time.
 StaticDataBootstrap.EnsureAvailable(
     paths, app.Services.GetRequiredService<IStaticDataExtractor>(), app.Logger);
 
