@@ -703,6 +703,10 @@ async function pageIdentities() {
       art(artUrls('identities', row.personality_id, gacksungIllust(row.personality_id)),
         row.name || String(row.personality_id)),
       h('h3', null, row.title || String(row.personality_id)),
+      // The same small label the E.G.O page prints (`#20101 · Yi Sang`): the id the save column,
+      // the name tables and every mod are keyed by. `name` is the sinner for an identity row, and
+      // an identity that no table names still shows its number instead of nothing.
+      h('p', { class: 'meta' }, `#${row.personality_id}`, row.name ? ` · ${row.name}` : ''),
       h('div', { class: 'fields' },
         numberInput({
           label: t('level'), value: row.level,
