@@ -231,6 +231,7 @@ app.MapFetchLatestSynchronousData();
 app.MapBossRaid();
 app.MapUpdateFormation();
 app.MapUseCoupon();
+app.MapUserCouponState();
 app.MapExitStageBattle();
 app.MapExitStory();
 app.MapUpdateAnnouncerPreset();

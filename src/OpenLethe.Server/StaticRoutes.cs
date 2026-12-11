@@ -71,7 +71,9 @@ public static class StaticRoutes
         app.MapPacket<ReqPacket_GetStoryDungeonSaveInfo, ResPacket_GetStoryDungeonSaveInfo>("/api/GetStoryDungeonSaveInfo");
         app.MapPacket<ReqPacket_GetTheaterInfo, ResPacket_GetTheaterInfo>("/api/GetTheaterInfo");
         app.MapPacket<ReqPacket_GetUserBanners, ResPacket_GetUserBanners>("/api/GetUserBanners");
-        app.MapPacket<ReqPacket_GetCouponFailState, ResPacket_GetCouponFailState>("/api/GetUserCouponState");
+        // /api/GetUserCouponState is NOT a stateless stub: the coupon popup only opens when the
+        // answer says the input is allowed (false + no date throws inside the popup), so the real
+        // handler lives in Handlers/UserCouponState.cs.
         app.MapPacket<ReqPacket_GiveUpRailwayDungeonNode, ResPacket_GiveUpRailwayDungeonNode>("/api/GiveUpRailwayDungeonNode");
         app.MapPacket<ReqPacket_InitPurchase, ResPacket_InitPurchase>("/iap/InitPurchase");
         app.MapPacket<ReqPacket_InitPurchaseAsSteam, ResPacket_InitPurchaseAsSteam>("/iap/InitPurchaseAsSteam");
@@ -150,6 +152,6 @@ public static class StaticRoutes
         return app;
     }
 
-    public static int RegisteredCount => 125;
+    public static int RegisteredCount => 124;
 }
 

@@ -260,6 +260,14 @@ public static class StaticData
 
     /// The longest table name that prefixes a flat file's stem (exact match, or table + "-"), or
     /// "" when none does.
+    ///
+    /// A few shipped tables glue the key straight onto the name with NO separator
+    /// (<c>stagenodereward1-0</c> … <c>stagenodereward91-30</c>, one file per story node; the same
+    /// shape recurs under other old keys), so <c>&lt;table&gt;&lt;digit&gt;…-…</c> is that table too.
+    /// Without this rule those files belong to no table at all: a folder scan silently returns the
+    /// newer <c>&lt;table&gt;-&lt;key&gt;</c> files only (stagenodereward: 18 of 50 files, 218 of 616
+    /// nodes), and everything built from that scan is short — the default chapter state in
+    /// particular loses whole chapters, and the client then reports them as never cleared.
     private static string LongestTable(string stem, HashSet<string> tables)
     {
         var best = "";
@@ -267,7 +275,11 @@ public static class StaticData
         {
             if (table.Length <= best.Length) continue;
             if (stem.Equals(table, StringComparison.OrdinalIgnoreCase)
-                || stem.StartsWith(table + "-", StringComparison.OrdinalIgnoreCase))
+                || stem.StartsWith(table + "-", StringComparison.OrdinalIgnoreCase)
+                || (stem.Length > table.Length
+                    && stem.StartsWith(table, StringComparison.OrdinalIgnoreCase)
+                    && char.IsAsciiDigit(stem[table.Length])
+                    && stem.IndexOf('-', table.Length) > table.Length))
                 best = table;
         }
         return best;
