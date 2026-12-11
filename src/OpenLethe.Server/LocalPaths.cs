@@ -31,6 +31,14 @@ public sealed class LocalPaths
     /// not start this process (a bare `dotnet run`), because then there is no window to tell.
     public string? StartupProgressPath { get; init; }
 
+    /// <summary>
+    /// The launcher's own folder (PORTABLELETHE_ROOT, which the framework exports before starting
+    /// us). It is NOT the content root: a real install is flat, so the server runs from
+    /// &lt;game&gt;\PortableLethe\server\ while launcher.json and state\ live one level up. Null
+    /// when this process was started by hand.
+    /// </summary>
+    public string? FrameworkRoot { get; init; }
+
     public static LocalPaths Resolve(IConfiguration cfg, IHostEnvironment env)
     {
         var root = env.ContentRootPath;
@@ -54,6 +62,7 @@ public sealed class LocalPaths
             StaticDataDir = Dir(cfg, root, "STATIC_DATA_DIR", "StaticDataDir", "static"),
             ModFilesDir = Dir(cfg, root, "MOD_FILES_DIR", "ModFilesDir", "modfiles"),
             GameDir = string.IsNullOrWhiteSpace(gameDir) ? "" : Absolute(gameDir, root),
+            FrameworkRoot = string.IsNullOrWhiteSpace(frameworkRoot) ? null : Absolute(frameworkRoot, root),
             StartupProgressPath = string.IsNullOrWhiteSpace(frameworkRoot)
                 ? null
                 : Path.Combine(Absolute(frameworkRoot, root), "state", "server-startup.txt"),

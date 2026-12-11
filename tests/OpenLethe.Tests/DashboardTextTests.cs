@@ -350,10 +350,61 @@ public class DashboardTextTests : IDisposable
         Assert.Equal((expected, "auto"), DashboardText.UiDefault(PathsFor(game)));
     }
 
+    /// The real install is flat: <root>\PortableLethe\server\OpenLethe.Server.exe with launcher.json
+    /// one level up, so the content root does NOT contain it. Reading only the content root made the
+    /// panel silently follow the system instead of the launcher on every installed machine.
+    [Fact]
+    public void UiDefault_ReadsTheLauncherOneLevelAboveAFlatInstall()
+    {
+        var root = NewRoot();
+        var install = Path.Combine(root, "PortableLethe", "server");
+        Directory.CreateDirectory(install);
+        Write(Path.Combine(root, "PortableLethe", "launcher.json"), """{"Language":"en-US"}""");
+
+        var paths = new LocalPaths
+        {
+            ContentRoot = install,
+            DbPath = Path.Combine(root, "data", "openlethe.db"),
+            StaticDataDir = Path.Combine(root, "static"),
+            ModFilesDir = string.Empty,
+            GameDir = Path.Combine(root, "game"),
+        };
+
+        Assert.Equal(("en", "launcher"), DashboardText.UiDefault(paths));
+    }
+
+    [Fact]
+    public void UiDefault_PrefersTheFrameworksOwnRoot()
+    {
+        var root = NewRoot();
+        var install = Path.Combine(root, "server");
+        var framework = Path.Combine(root, "PortableLethe");
+        Directory.CreateDirectory(install);
+        Directory.CreateDirectory(framework);
+        Write(Path.Combine(install, "launcher.json"), """{"Language":"zh-Hans"}""");
+        Write(Path.Combine(framework, "launcher.json"), """{"Language":"en-US"}""");
+
+        // PORTABLELETHE_ROOT is what the framework exports; it wins over the content root.
+        var paths = new LocalPaths
+        {
+            ContentRoot = install,
+            DbPath = Path.Combine(root, "data", "openlethe.db"),
+            StaticDataDir = Path.Combine(root, "static"),
+            ModFilesDir = string.Empty,
+            GameDir = "",
+            FrameworkRoot = framework,
+        };
+
+        Assert.Equal(("en", "launcher"), DashboardText.UiDefault(paths));
+    }
+
     [Fact]
     public void UiDefault_WithoutALauncherFile_FollowsTheSystemCulture()
     {
-        var game = NewRoot();
+        // Nested, so no parent of the candidates can hold a stray launcher.json.
+        var root = NewRoot();
+        var game = Path.Combine(root, "game");
+        Directory.CreateDirectory(game);
 
         var (id, source) = DashboardText.UiDefault(PathsFor(game));
 
@@ -364,7 +415,8 @@ public class DashboardTextTests : IDisposable
     [Fact]
     public void UiDefault_OfAnUnreadableLauncher_StillAnswers()
     {
-        var game = NewRoot();
+        var root = NewRoot();
+        var game = Path.Combine(root, "game");
         Write(Path.Combine(game, "launcher.json"), "{ not json");
 
         var (id, _) = DashboardText.UiDefault(PathsFor(game));

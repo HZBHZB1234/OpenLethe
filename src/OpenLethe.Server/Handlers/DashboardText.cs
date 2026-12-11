@@ -195,33 +195,57 @@ public static class DashboardText
         (tag ?? "").Trim().StartsWith("zh", StringComparison.OrdinalIgnoreCase) ? "zh" : "en";
 
     /// <summary>
-    /// The "Language" key of the framework's launcher.json, or null when there is none. The file sits
-    /// at the root of the PortableLethe folder, which is this server's content root in a real install;
-    /// a bare `dotnet run` has no such file and follows the system instead.
+    /// The "Language" key of the framework's launcher.json, or null when there is none.
+    ///
+    /// The file is not beside the server in a real install: the install is flat, so the server runs
+    /// from &lt;game&gt;\PortableLethe\server\ while launcher.json sits one level up. The framework
+    /// hands us its own root as PORTABLELETHE_ROOT, which is the authoritative answer; the other
+    /// candidates cover a hand-started process and a checkout. A file that exists but does not parse
+    /// is skipped rather than fatal - this is one setting, not the launch.
     /// </summary>
     internal static string? LauncherLanguage(LocalPaths paths)
     {
-        if (string.IsNullOrWhiteSpace(paths.ContentRoot)) return null;
-
-        try
+        foreach (var directory in LauncherRoots(paths))
         {
-            var file = Path.Combine(paths.ContentRoot, "launcher.json");
-            if (!File.Exists(file)) return null;
-
-            using var stream = File.OpenRead(file);
-            using var doc = JsonDocument.Parse(stream);
-            if (doc.RootElement.TryGetProperty("Language", out var lang)
-                && lang.ValueKind == JsonValueKind.String)
+            try
             {
-                var value = lang.GetString();
-                if (!string.IsNullOrWhiteSpace(value)) return value.Trim();
+                var file = Path.Combine(directory, "launcher.json");
+                if (!File.Exists(file)) continue;
+
+                using var stream = File.OpenRead(file);
+                using var doc = JsonDocument.Parse(stream);
+                if (doc.RootElement.TryGetProperty("Language", out var lang)
+                    && lang.ValueKind == JsonValueKind.String)
+                {
+                    var value = lang.GetString();
+                    if (!string.IsNullOrWhiteSpace(value)) return value.Trim();
+                }
             }
+            catch (JsonException) { }
+            catch (IOException) { }
+            catch (UnauthorizedAccessException) { }
+            catch (ArgumentException) { }
         }
-        catch (JsonException) { }
-        catch (IOException) { }
-        catch (UnauthorizedAccessException) { }
 
         return null;
+    }
+
+    /// Where launcher.json may live, most authoritative first.
+    private static IEnumerable<string> LauncherRoots(LocalPaths paths)
+    {
+        if (!string.IsNullOrWhiteSpace(paths.FrameworkRoot)) yield return paths.FrameworkRoot!;
+
+        if (!string.IsNullOrWhiteSpace(paths.ContentRoot))
+        {
+            yield return paths.ContentRoot;
+
+            // The flat install: <root>\server\OpenLethe.Server.exe with launcher.json in <root>.
+            if (Path.GetDirectoryName(Path.GetFullPath(paths.ContentRoot)) is { Length: > 0 } parent)
+                yield return parent;
+        }
+
+        if (!string.IsNullOrWhiteSpace(paths.GameDir))
+            yield return Path.Combine(paths.GameDir, "PortableLethe");
     }
 
     // --- tables ----------------------------------------------------------------
