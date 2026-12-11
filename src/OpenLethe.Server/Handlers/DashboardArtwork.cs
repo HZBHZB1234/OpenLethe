@@ -56,6 +56,10 @@ public static class DashboardArtwork
 
             var cachePath = ArtCache.FileFor(paths, normalizedKind, id, variant);
 
+            // A deliberate retry has to reach the resolver even when the prewarm already recorded
+            // this picture as "not on this machine".
+            if (refresh) ArtCache.ForgetMiss(paths, normalizedKind, id, variant);
+
             Interlocked.Increment(ref _pending);
             try
             {

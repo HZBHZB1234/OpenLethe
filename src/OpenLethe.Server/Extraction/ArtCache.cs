@@ -1,4 +1,5 @@
 using System.Text;
+using System.Text.Json;
 using Microsoft.Extensions.Logging;
 
 namespace OpenLethe.Server.Extraction;
@@ -23,9 +24,21 @@ internal static class ArtCache
 
     private const string StampFileName = ".stamp";
 
+    /// <summary>
+    /// The negative cache: pictures this machine provably cannot produce (their bundle was never
+    /// downloaded, or a mod invented the id). Without it every launch re-resolves the same ten
+    /// pictures, which used to cost 87 s per launch (see <see cref="ArtPrewarm"/>); a miss is
+    /// recorded once and skipped until the stamp says the inputs changed.
+    /// </summary>
+    private const string MissFileName = ".miss";
+
     private static readonly object Gate = new();
     private static readonly string[] Kinds = ["identities", "egos"];
     private static bool _verified;
+    private static string? _verifiedStamp;
+
+    /// <summary>Upper bound on the negative cache; the panel can ask for ~330 pictures, so 2000 is plenty.</summary>
+    private const int MissLimit = 2000;
 
     /// <summary>Root of the cache: next to the save database, the one writable directory we own.</summary>
     public static string Root(LocalPaths paths)
@@ -68,13 +81,14 @@ internal static class ArtCache
     /// <summary>
     /// Verifies - once per process - that the cached pictures belong to the content on this machine,
     /// and wipes them when they do not. Cheap after the first call: the stamp is a few strings.
+    /// Returns the stamp that is now in effect, which is also the identity the negative cache
+    /// (<see cref="LoadMisses"/>) is keyed by.
     /// </summary>
-    public static void EnsureFresh(LocalPaths paths, ILogger? log = null)
+    public static string EnsureFresh(LocalPaths paths, ILogger? log = null)
     {
         lock (Gate)
         {
-            if (_verified) return;
-            _verified = true;
+            if (_verified) return _verifiedStamp ??= Stamp(paths);
 
             var root = Root(paths);
             var stampPath = Path.Combine(root, StampFileName);
@@ -88,8 +102,12 @@ internal static class ArtCache
             {
                 log?.LogDebug("artwork cache: cannot read the catalog stamps ({Message}); keeping the cache",
                     ex.Message);
-                return;
+                _verified = true;
+                return _verifiedStamp = "";
             }
+
+            _verified = true;
+            _verifiedStamp = expected;
 
             string? previous = null;
             try
@@ -101,7 +119,7 @@ internal static class ArtCache
                 log?.LogDebug("artwork cache: cannot read its stamp ({Message}); treating it as stale", ex.Message);
             }
 
-            if (previous == expected) return;
+            if (previous == expected) return expected;
 
             try
             {
@@ -110,6 +128,10 @@ internal static class ArtCache
                     var directory = Path.Combine(root, kind);
                     if (Directory.Exists(directory)) Directory.Delete(directory, recursive: true);
                 }
+
+                // The negative cache belongs to the old inputs: whatever was unreachable then may be
+                // reachable now (a game update ships new bundles, a mod was installed).
+                try { File.Delete(Path.Combine(root, MissFileName)); } catch (IOException) { } catch (UnauthorizedAccessException) { }
 
                 Directory.CreateDirectory(root);
                 File.WriteAllText(stampPath, expected);
@@ -122,6 +144,111 @@ internal static class ArtCache
                 // A cache that cannot be cleared only costs stale pictures, never a failed request.
                 log?.LogWarning("artwork cache: could not clear '{Dir}': {Message}", root, ex.Message);
             }
+
+            return expected;
+        }
+    }
+
+    // ---------------------------------------------------------------- negative cache
+
+    /// <summary>Key of one picture in the negative cache: <c>identities/10101_normal</c>.</summary>
+    public static string MissKey(string kind, long id, string variant) => $"{kind}/{id}_{variant}";
+
+    /// <summary>
+    /// The pictures this machine could not produce last time. Empty when the file is missing,
+    /// unreadable, or stamped with different inputs (then everything is worth one more attempt).
+    /// </summary>
+    public static HashSet<string> LoadMisses(LocalPaths paths, string stamp)
+    {
+        var misses = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+        var path = Path.Combine(Root(paths), MissFileName);
+        if (!File.Exists(path)) return misses;
+
+        try
+        {
+            using var doc = JsonDocument.Parse(File.ReadAllBytes(path));
+            if (doc.RootElement.ValueKind != JsonValueKind.Object) return misses;
+            if (!doc.RootElement.TryGetProperty("stamp", out var stamped) ||
+                stamped.ValueKind != JsonValueKind.String ||
+                !string.Equals(stamped.GetString(), stamp, StringComparison.Ordinal))
+                return misses;
+
+            if (doc.RootElement.TryGetProperty("entries", out var entries) &&
+                entries.ValueKind == JsonValueKind.Array)
+            {
+                foreach (var entry in entries.EnumerateArray())
+                    if (entry.ValueKind == JsonValueKind.String && entry.GetString() is { Length: > 0 } key)
+                        misses.Add(key);
+            }
+        }
+        catch (Exception ex) when (ex is JsonException or IOException or UnauthorizedAccessException)
+        {
+            return new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+        }
+
+        return misses;
+    }
+
+    /// <summary>
+    /// Writes the negative cache. Bounded, and skipped when nothing changed: the file is tiny, but a
+    /// prewarm that runs on every launch must not rewrite state for no reason.
+    /// </summary>
+    public static void SaveMisses(LocalPaths paths, string stamp, IEnumerable<string> keys)
+    {
+        var wanted = keys.Distinct(StringComparer.OrdinalIgnoreCase).OrderBy(k => k, StringComparer.Ordinal).ToList();
+        if (wanted.Count > MissLimit) wanted = wanted.Take(MissLimit).ToList();
+
+        var root = Root(paths);
+        var path = Path.Combine(root, MissFileName);
+        var body = JsonSerializer.Serialize(new { stamp, entries = wanted });
+
+        try
+        {
+            if (File.Exists(path) && File.ReadAllText(path) == body) return;
+
+            Directory.CreateDirectory(root);
+            var temp = path + ".tmp-" + Guid.NewGuid().ToString("N")[..8];
+            File.WriteAllText(temp, body);
+            File.Move(temp, path, overwrite: true);
+        }
+        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException or JsonException)
+        {
+            // Losing the negative cache only costs the next launch its re-scan.
+        }
+    }
+
+    /// <summary>
+    /// Drops one picture from the negative cache, so a deliberate retry (the dashboard's
+    /// `?refresh=1`, or the panel's own retry in `local` mode) really re-attempts it.
+    /// </summary>
+    public static void ForgetMiss(LocalPaths paths, string kind, long id, string variant)
+    {
+        var path = Path.Combine(Root(paths), MissFileName);
+        if (!File.Exists(path)) return;
+
+        try
+        {
+            using var doc = JsonDocument.Parse(File.ReadAllBytes(path));
+            if (doc.RootElement.ValueKind != JsonValueKind.Object) return;
+            if (!doc.RootElement.TryGetProperty("stamp", out var stamped) ||
+                stamped.ValueKind != JsonValueKind.String || stamped.GetString() is not { } stamp)
+                return;
+
+            var key = MissKey(kind, id, variant);
+            var kept = new List<string>();
+            if (doc.RootElement.TryGetProperty("entries", out var entries) &&
+                entries.ValueKind == JsonValueKind.Array)
+            {
+                foreach (var entry in entries.EnumerateArray())
+                    if (entry.ValueKind == JsonValueKind.String && entry.GetString() is { } value &&
+                        !string.Equals(value, key, StringComparison.OrdinalIgnoreCase))
+                        kept.Add(value);
+            }
+
+            SaveMisses(paths, stamp, kept);
+        }
+        catch (Exception ex) when (ex is JsonException or IOException or UnauthorizedAccessException)
+        {
         }
     }
 
@@ -131,7 +258,11 @@ internal static class ArtCache
     /// </summary>
     internal static void ResetVerificationForTests()
     {
-        lock (Gate) _verified = false;
+        lock (Gate)
+        {
+            _verified = false;
+            _verifiedStamp = null;
+        }
     }
 
     /// <summary>

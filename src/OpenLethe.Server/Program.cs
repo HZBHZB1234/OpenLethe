@@ -92,6 +92,11 @@ builder.Services.AddSingleton<IStaticDataExtractor>(StaticDataExtractors.Create(
 // cancellable, so a server that starts does not become a server that spends a minute at 100% CPU.
 builder.Services.AddHostedService<ArtPrewarm>();
 
+// Fetches the catalog hash and the two patch manifests before the client asks for them (see
+// AssetPrefetch). Each of those used to cost a CDN round trip on the "Starting Game" page; the
+// game's first request comes ~90 s after the server is up, so this has a whole launch to spare.
+builder.Services.AddHostedService<AssetPrefetch>();
+
 // --- DLL plugins --------------------------------------------------------------------------
 // Loaded BEFORE Build() so a plugin can register services; endpoints are mapped after Build().
 var plugins = PluginLoader.Load(

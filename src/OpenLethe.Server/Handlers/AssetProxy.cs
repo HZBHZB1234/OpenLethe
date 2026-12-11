@@ -17,22 +17,23 @@ namespace OpenLethe.Server.Handlers;
 /// while the 3 that are not are the ones the Steam install ships and the local provider serves
 /// off disk). What actually arrives here:
 ///
-///   1. `catalog_S1.hash` / `catalog_S1.bin` - the client's content check. Three sources, in
-///      order: the CDN (what vanilla gets), the client's own Addressables cache (the catalog it
-///      downloaded together with the bundles it currently holds), and finally the Steam copy.
-///      The Steam copy is last for a reason: on this machine the install catalog and the CDN
-///      catalog share all 1624 bundles but 12 of them have a different content hash, and the
-///      Unity cache only holds the CDN's - answering with the install copy made the client ask
+///   1. `catalog_S1.hash` / `catalog_S1.bin` - the client's content check. Four sources, in
+///      order: a copy this machine fetched within `AssetCacheTtlSeconds` (default 10 min), the
+///      CDN (what vanilla gets), a stale copy of the CDN file, the client's own Addressables cache
+///      (the catalog it downloaded together with the bundles it currently holds), and finally the
+///      Steam copy. The Steam copy is last for a reason: on this machine the install catalog and
+///      the CDN catalog share all 1624 bundles but 12 of them have a different content hash, and
+///      the Unity cache only holds the CDN's - answering with the install copy made the client ask
 ///      for 585 MiB it already had. `AssetCatalogSource=bundled` still forces the install copy
 ///      (offline/debug), and a failed CDN fetch falls back to the cached/downloaded copy.
 ///   2. a bundle (`..._&lt;32hex&gt;.bundle`) that the client did **not** have cached - the 32-hex
 ///      is the cache's inner directory name, so a local copy is found without parsing the
 ///      catalog; failing that, `AssetFetchMode=cdn` fetches it from the official CDN (with the
 ///      gate header the client itself does not send) and `local` answers 404.
-///   3. small text files (data-patch manifests, hashes) - `cdn` fetches and keeps a local copy;
-///      when the CDN is unreachable the copy is replayed, and `local` serves it directly. This
-///      is what makes the second, fully offline launch work: the two patch manifests are asked
-///      for on every launch and have no bundled equivalent.
+///   3. small text files (data-patch manifests, hashes) - freshness first, then `cdn` fetches and
+///      keeps a local copy; when the CDN is unreachable the copy is replayed, and `local` serves it
+///      directly. This is what makes the second, fully offline launch work: the two patch manifests
+///      are asked for on every launch and have no bundled equivalent.
 ///   4. anything else under the build path - same two modes.
 ///
 /// Nothing here ever touches the Steam-managed bundles under `StreamingAssets/aa`: those are
@@ -40,7 +41,7 @@ namespace OpenLethe.Server.Handlers;
 /// become an HTTP request.
 public static class AssetProxy
 {
-    private const string DefaultCdnBase = "https://download.limbuscompanycdn.org";
+    private const string DefaultCdnBase = AssetFiles.DefaultCdnBase;
 
     /// <summary>
     /// The CDN is gated: without this header every path answers 403, and the value is checked
@@ -48,16 +49,9 @@ public static class AssetProxy
     /// so a rotation means this default has to be updated - hence the config override and the
     /// hint in the 403 log line.
     /// </summary>
-    private const string CdnGateHeader = "X-Requested-With";
+    private const string CdnGateHeader = AssetFiles.CdnGateHeader;
 
-    private const string DefaultCdnHeaderValue = "this_is_header_value";
-
-    /// <summary>
-    /// Largest non-bundle response kept for the offline cache. The patch manifests are a few
-    /// hundred kilobytes; the limit exists so a stray multi-megabyte "data patch" file is proxied
-    /// instead of copied into the state directory.
-    /// </summary>
-    private const long MaxCachedFileBytes = 4 * 1024 * 1024;
+    private const string DefaultCdnHeaderValue = AssetFiles.DefaultCdnHeaderValue;
 
     /// <summary>Budget for the catalog fetch. A blackholed CDN must not stall the title screen.</summary>
     private static readonly TimeSpan CatalogFetchBudget = TimeSpan.FromSeconds(60);
@@ -82,10 +76,29 @@ public static class AssetProxy
         var preferBundled = string.Equals(cfg["AssetCatalogSource"], "bundled", StringComparison.OrdinalIgnoreCase);
         var catalogFromCdn = !preferBundled && !localOnly;
 
-        var cacheRoot = ResolveCacheRoot(cfg, paths);
+        if (preferBundled)
+        {
+            // The one setting that makes the client ask for downloads it can never finish: the
+            // install catalog names bundle files the CDN has since re-issued under different
+            // content hashes, so every one of them answers 404 upstream. `bundled` also skips
+            // ClientCatalog below, which is why the client cache stays empty and the same
+            // prompt returns on every launch. Say so once, at startup, with the fix.
+            app.ServiceProvider.GetRequiredService<ILoggerFactory>()
+                .CreateLogger(typeof(AssetProxy))
+                .LogWarning(
+                    "aa: AssetCatalogSource=bundled —— 将用游戏安装目录里的 catalog 应答。它与本机 Unity 缓存"
+                    + "通常不是同一次构建：客户端会提示内容更新，而清单点名的文件在上游可能已 404，"
+                    + "于是每次启动都要求下载同一批文件。把 launcher.json 的 AssetCatalogSource 改成 cdn"
+                    + "（启动页「资源清单来源」→「官方 CDN」）即可修复。");
+        }
+
+        var cacheRoot = AssetFiles.ResolveRoot(cfg, paths);
+        var ttl = AssetFiles.Ttl(cfg);
 
         var cache = new UnityBundleCache();
         var trace = new AssetTrace(20);
+        var localMisses = new FaultBatch(8);
+        var upstreamMisses = new FaultBatch(8);
 
         app.MapGet("/portablelethe/aa/{**path}", async (
             string path, HttpContext ctx, IHttpClientFactory http, ILoggerFactory logs,
@@ -117,17 +130,35 @@ public static class AssetProxy
                 // match the machine's Unity cache, not the newest-looking one.
                 if (catalogFromCdn)
                 {
+                    var fresh = AssetFiles.Existing(cacheRoot, rel);
+                    if (AssetFiles.IsFresh(fresh, ttl))
+                    {
+                        trace.Record(log, rel, "cached catalog (ttl)");
+                        return Results.File(fresh!, "application/octet-stream");
+                    }
+
                     var bytes = await FetchBytesAsync(origin, rel, ctx.Request.QueryString.Value ?? "",
                         cdnHeader, http, log, CatalogFetchBudget, ct);
                     if (bytes is not null)
                     {
+                        AssetFiles.Store(cacheRoot, rel, bytes, AssetFiles.MaxCatalogBytes);
+                        AssetFiles.Record(cacheRoot, "catalog." + Path.GetExtension(rel).TrimStart('.'),
+                            rel, origin);
                         trace.Record(log, rel, "cdn catalog");
                         return Results.Bytes(bytes, "application/octet-stream");
                     }
 
                     log.LogWarning(
-                        "aa: {Path} unreachable; answering with the catalog this machine already has",
+                        "aa: {Path} unreachable; answering with what this machine already has",
                         rel);
+                }
+
+                // A copy of the CDN file fetched earlier: it is the same content the client's
+                // Unity cache was built against, only older than the TTL.
+                if (AssetFiles.Existing(cacheRoot, rel) is { } staleCdn)
+                {
+                    trace.Record(log, rel, "cached catalog (stale)");
+                    return Results.File(staleCdn, "application/octet-stream");
                 }
 
                 if (!preferBundled && ClientCatalog(catalogFile) is { } fromCache)
@@ -137,7 +168,7 @@ public static class AssetProxy
                 }
 
                 trace.Record(log, rel, "bundled catalog");
-                return ServeBundled(paths, catalogFile);
+                return ServeBundled(paths, catalogFile, log);
             }
 
             if (cache.Find(rel) is { } cached)
@@ -150,35 +181,60 @@ public static class AssetProxy
 
             if (localOnly)
             {
-                if (IsCacheable(rel) && CachedFile(cacheRoot, rel) is { } offline)
+                if (IsCacheable(rel) && AssetFiles.Existing(cacheRoot, rel) is { } offline)
                 {
                     trace.Record(log, rel, "offline cache");
-                    return offline;
+                    return Results.File(offline, "application/octet-stream");
                 }
 
                 trace.Record(log, rel, "local-only miss");
-                log.LogInformation("aa: {Path} is not in the local cache (AssetFetchMode=local)", rel);
+                var localMiss = localMisses.Add(rel);
+                if (localMiss.IsNew)
+                {
+                    log.LogInformation(
+                        "aa: [{Count}] {Path} is not in the local cache (AssetFetchMode=local)",
+                        localMiss.Distinct, rel);
+                }
+                if (localMiss.AtLimit)
+                {
+                    log.LogWarning(
+                        "aa: AssetFetchMode=local 下本机缺少 {Count} 个被请求的资源，而该模式绝不联网，"
+                        + "客户端会每次启动都要求下载同一批文件。把「缺少资源时」改回「回源官方 CDN」"
+                        + "联网跑一次即可补齐，之后再切回 local。",
+                        localMiss.Distinct);
+                }
                 return Results.Text($"not cached: {rel}", "text/plain",
                     statusCode: StatusCodes.Status404NotFound);
             }
 
             if (IsCacheable(rel))
             {
+                // Freshness first: this is the path a launch walks three times per manifest, and
+                // neither of them changed in the last month.
+                var fresh = AssetFiles.Existing(cacheRoot, rel);
+                if (AssetFiles.IsFresh(fresh, ttl))
+                {
+                    trace.Record(log, rel, "cached (ttl)");
+                    return Results.File(fresh!, "application/octet-stream");
+                }
+
                 // Small text files are buffered rather than streamed: the response has to be
                 // kept for the next launch, which cannot happen inside Results.Stream.
                 var bytes = await FetchBytesAsync(origin, rel, ctx.Request.QueryString.Value ?? "",
                     cdnHeader, http, log, SmallFetchBudget, ct);
                 if (bytes is not null)
                 {
-                    StoreCached(cacheRoot, rel, bytes);
+                    AssetFiles.Store(cacheRoot, rel, bytes);
+                    if (PatchNameFor(name) is { } patchName)
+                        AssetFiles.Record(cacheRoot, patchName, rel, origin);
                     trace.Record(log, rel, "cdn");
                     return Results.Bytes(bytes, "application/octet-stream");
                 }
 
-                if (CachedFile(cacheRoot, rel) is { } offline)
+                if (AssetFiles.Existing(cacheRoot, rel) is { } offline)
                 {
                     trace.Record(log, rel, "offline cache");
-                    return offline;
+                    return Results.File(offline, "application/octet-stream");
                 }
 
                 trace.Record(log, rel, "miss");
@@ -186,7 +242,8 @@ public static class AssetProxy
             }
 
             trace.Record(log, rel, "cdn");
-            return await ProxyAsync(rel, ctx.Request.QueryString.Value ?? "", origin, cdnHeader, http, log, ct);
+            return await ProxyAsync(rel, ctx.Request.QueryString.Value ?? "", origin, cdnHeader, http, log,
+                upstreamMisses, ct);
         })
         // Bundles are multi-megabyte; the 15s global handler budget is not a download budget.
         .DisableRequestTimeout();
@@ -194,15 +251,22 @@ public static class AssetProxy
         return app;
     }
 
-    private static IResult ServeBundled(LocalPaths paths, string fileName)
+    private static IResult ServeBundled(LocalPaths paths, string fileName, ILogger log)
     {
         if (string.IsNullOrWhiteSpace(paths.GameDir))
             return Results.Text("no game dir configured", "text/plain", statusCode: 404);
 
         var file = Path.Combine(paths.GameDir, "LimbusCompany_Data", "StreamingAssets", "aa", fileName);
-        return File.Exists(file)
-            ? Results.File(file, "application/octet-stream")
-            : Results.Text($"{fileName} missing from the game install", "text/plain", statusCode: 404);
+        if (!File.Exists(file))
+            return Results.Text($"{fileName} missing from the game install", "text/plain", statusCode: 404);
+
+        // Never silent: answering with the install copy is the start of a phantom content update,
+        // because it names bundle files this machine's cache (and often the CDN) no longer carries.
+        log.LogWarning(
+            "aa: 用游戏安装目录的 {File} 应答（AssetCatalogSource=bundled 或客户端无缓存）："
+            + "它可能与本机 Unity 缓存不是同一次构建，据此算出的“内容更新”可能永远下不完",
+            fileName);
+        return Results.File(file, "application/octet-stream");
     }
 
     /// <summary>
@@ -251,7 +315,7 @@ public static class AssetProxy
 
     private static async Task<IResult> ProxyAsync(
         string rel, string query, string origin, string cdnHeader, IHttpClientFactory http, ILogger log,
-        CancellationToken ct)
+        FaultBatch misses, CancellationToken ct)
     {
         var url = $"{origin}/{rel}{query}";
         try
@@ -274,6 +338,23 @@ public static class AssetProxy
                     log.LogWarning(
                         "aa: CDN refused {Url} with 403 - the X-Requested-With gate value may have "
                         + "changed (AssetCdnHeader, currently \"{Header}\")", url, cdnHeader);
+                }
+                else if (status == 404)
+                {
+                    // The unsatisfiable case: the catalog this machine replayed names a bundle file
+                    // the CDN no longer has. One line per distinct path, then the diagnosis - the
+                    // reported incident produced 33 identical lines and read like a network fault.
+                    var miss = misses.Add(rel);
+                    if (miss.IsNew)
+                        log.LogWarning("aa: upstream 404 for {Url}", url);
+                    if (miss.AtLimit)
+                    {
+                        log.LogWarning(
+                            "aa: 上游已不存在 {Count} 个被请求的资源（本条 {Path}）。catalog 与内容不配套："
+                            + "若 catalog 来自游戏安装目录，把 launcher.json 的 AssetCatalogSource 改成 cdn；"
+                            + "若已是 cdn，则说明这些文件已被官方重新发布，需要更新服务端或重新对齐本机缓存。",
+                            miss.Distinct, rel);
+                    }
                 }
                 else
                 {
@@ -356,8 +437,11 @@ public static class AssetProxy
     /// <summary>
     /// Fetches a small file whole (the catalog is ~6 MB) so a failed upstream can be answered
     /// with a copy this machine already holds instead of a broken response.
+    ///
+    /// Internal because the startup prefetcher (<see cref="Extraction.AssetPrefetch"/>) warms the
+    /// same cache through exactly this path - one implementation, one set of logs, one policy.
     /// </summary>
-    private static async Task<byte[]?> FetchBytesAsync(
+    internal static async Task<byte[]?> FetchBytesAsync(
         string origin, string rel, string query, string cdnHeader, IHttpClientFactory http, ILogger log,
         TimeSpan budget, CancellationToken ct)
     {
@@ -397,23 +481,6 @@ public static class AssetProxy
     // ---------------------------------------------------------------- offline file cache
 
     /// <summary>
-    /// Where small non-bundle responses are kept for offline launches. The launcher sets
-    /// PORTABLELETHE_ROOT, and its `state` directory survives server package updates; without
-    /// that variable the cache sits next to the server.
-    /// </summary>
-    private static string ResolveCacheRoot(IConfiguration cfg, LocalPaths paths)
-    {
-        var configured = cfg["AssetCacheDir"];
-        if (!string.IsNullOrWhiteSpace(configured)) return Path.GetFullPath(configured);
-
-        var frameworkRoot = Environment.GetEnvironmentVariable("PORTABLELETHE_ROOT");
-        if (!string.IsNullOrWhiteSpace(frameworkRoot))
-            return Path.GetFullPath(Path.Combine(frameworkRoot, "state", "aacache"));
-
-        return Path.GetFullPath(Path.Combine(paths.ContentRoot, "aacache"));
-    }
-
-    /// <summary>
     /// True for the plain-text files the client asks for on every launch: patch manifests and
     /// hashes. Bundles are excluded (they are large and Unity already caches them), and so is
     /// anything carrying a 32-hex content hash.
@@ -428,52 +495,58 @@ public static class AssetProxy
                || name.EndsWith(".hash", StringComparison.OrdinalIgnoreCase);
     }
 
-    private static IResult? CachedFile(string cacheRoot, string rel)
+    /// <summary>
+    /// The logical name the startup prefetcher replays: the FMOD and localize patch manifests are
+    /// asked for on every launch and are not discoverable from the game's own settings.
+    /// </summary>
+    private static string? PatchNameFor(string fileName) =>
+        Is(fileName, "FmodPatchInfo.json") ? "fmod" :
+        Is(fileName, "LocalizePatchInfo.json") ? "localize" :
+        null;
+
+
+    /// A per-path latch for the two "this server cannot produce the file the client asked for"
+    /// outcomes: a 404 from the upstream CDN, and a miss under <c>AssetFetchMode=local</c>. Both
+    /// used to log one line per request, which buries the cause under repeats (the reported case
+    /// logged 44 lines for 8 files) and never says what to do about it.
+    ///
+    /// Thread-safe: the client fires these requests in parallel.
+    private sealed class FaultBatch
     {
-        var full = CachePath(cacheRoot, rel);
-        return full is not null && File.Exists(full)
-            ? Results.File(full, "application/octet-stream")
-            : null;
-    }
+        private readonly object _gate = new();
+        private readonly HashSet<string> _seen = new(StringComparer.OrdinalIgnoreCase);
+        private readonly int _limit;
 
-    private static void StoreCached(string cacheRoot, string rel, byte[] bytes)
-    {
-        if (bytes.LongLength > MaxCachedFileBytes) return;
+        public FaultBatch(int limit) => _limit = limit;
 
-        var full = CachePath(cacheRoot, rel);
-        if (full is null) return;
-
-        try
+        /// The first <c>_limit</c> distinct paths are reported individually; <c>AtLimit</c> marks
+        /// the one call that should summarise, and every later call just counts.
+        public (bool IsNew, bool AtLimit, int Distinct) Add(string rel)
         {
-            Directory.CreateDirectory(Path.GetDirectoryName(full)!);
-            var tmp = full + ".tmp";
-            File.WriteAllBytes(tmp, bytes);
-            File.Move(tmp, full, overwrite: true);
-        }
-        catch
-        {
-            // a full disk or a file held open only costs the next offline launch its copy
-        }
-    }
+            lock (_gate)
+            {
+                if (_seen.Count >= _limit || !_seen.Add(rel))
+                    return (false, false, _seen.Count);
 
-    private static string? CachePath(string cacheRoot, string rel)
-    {
-        // rel is already traversal-checked by Normalize; the prefix check is a second line of
-        // defence so no URL shape can write outside the cache.
-        var root = Path.GetFullPath(cacheRoot);
-        var full = Path.GetFullPath(Path.Combine(root, "files", rel.Replace('/', Path.DirectorySeparatorChar)));
-        var prefix = root.EndsWith(Path.DirectorySeparatorChar) ? root : root + Path.DirectorySeparatorChar;
-
-        return full.StartsWith(prefix, StringComparison.OrdinalIgnoreCase) ? full : null;
+                return (true, _seen.Count == _limit, _seen.Count);
+            }
+        }
     }
 
     /// One line per distinct path (the first N), so this layer can be reasoned about from the
     /// log instead of guessed: it says which route actually saw the request and how it answered.
     /// Repeat loads of the same bundle are only counted - a hit here means the client did NOT
     /// have the bundle cached, because Unity checks its cache before sending.
+    ///
+    /// Thread-safe: the endpoint is a single delegate, so one instance serves every request, and
+    /// the client issues them concurrently. A plain HashSet threw
+    /// <c>InvalidOperationException: Operations that change non-concurrent collections ...</c>
+    /// under exactly that load, which surfaced as a 500 (a network error to the client) on top of
+    /// the real 404 and cost the incident report its evidence.
     private sealed class AssetTrace
     {
         private readonly int _limit;
+        private readonly object _gate = new();
         private readonly HashSet<string> _seen = new(StringComparer.OrdinalIgnoreCase);
         private int _bundledCatalog;
         private int _cachedCatalog;
@@ -485,27 +558,51 @@ public static class AssetProxy
 
         public void Record(ILogger log, string rel, string source)
         {
-            switch (source)
+            int count;
+            int bundledCatalog = 0, cachedCatalog = 0, cache = 0, cdn = 0, miss = 0;
+
+            // Logging stays outside the lock: the counts are snapshotted here and the lines are
+            // written afterwards, so a slow sink cannot serialise every request behind it.
+            lock (_gate)
             {
-                case "bundled catalog": _bundledCatalog++; break;
-                case "cached catalog": _cachedCatalog++; break;
-                case "unity cache": _cache++; break;
-                case "offline cache": _cache++; break;
-                case "cdn catalog": _cdn++; break;
-                case "cdn": _cdn++; break;
-                default: _miss++; break;
+                switch (source)
+                {
+                    case "bundled catalog": _bundledCatalog++; break;
+                    case "cached catalog": _cachedCatalog++; break;
+                    // The four answers that never touch the network: a Unity-cache bundle, a cached
+                    // small file, and the catalog copies (fresh and stale). The two TTL labels are only
+                    // reachable inside the freshness window, which is what they exist to show.
+                    case "cached catalog (ttl)": _cachedCatalog++; break;
+                    case "cached catalog (stale)": _cachedCatalog++; break;
+                    case "unity cache": _cache++; break;
+                    case "offline cache": _cache++; break;
+                    case "cached (ttl)": _cache++; break;
+                    case "cdn catalog": _cdn++; break;
+                    case "cdn": _cdn++; break;
+                    default: _miss++; break;
+                }
+
+                if (_seen.Count >= _limit || !_seen.Add(rel)) return;
+
+                count = _seen.Count;
+                if (count == _limit)
+                {
+                    bundledCatalog = _bundledCatalog;
+                    cachedCatalog = _cachedCatalog;
+                    cache = _cache;
+                    cdn = _cdn;
+                    miss = _miss;
+                }
             }
 
-            if (_seen.Count >= _limit || !_seen.Add(rel)) return;
+            log.LogInformation("aa: [{Count}] {Source}: {Path}", count, source, rel);
 
-            log.LogInformation("aa: [{Count}] {Source}: {Path}", _seen.Count, source, rel);
-
-            if (_seen.Count == _limit)
+            if (count == _limit)
             {
                 log.LogInformation(
                     "aa: 统计 catalog={Catalog} cachedCatalog={CachedCatalog} cache={Cache} cdn={Cdn} miss={Miss}" +
                     "（之后只计数，不再逐条记录）",
-                    _bundledCatalog, _cachedCatalog, _cache, _cdn, _miss);
+                    bundledCatalog, cachedCatalog, cache, cdn, miss);
             }
         }
     }
@@ -516,7 +613,12 @@ public static class AssetProxy
     /// entries while it plays, and the whole tree is a couple of thousand directories.
     private sealed class UnityBundleCache
     {
-        private readonly Dictionary<string, string> _byHex = new(StringComparer.OrdinalIgnoreCase);
+        // Two locks: the map is swapped wholesale (never mutated in place) so a reader always sees
+        // a complete scan, and a separate gate keeps the directory walk from running twice at once
+        // - the tree is a couple of thousand directories, so a duplicated walk is not free.
+        private readonly object _mapGate = new();
+        private readonly object _scanGate = new();
+        private Dictionary<string, string> _byHex = new(StringComparer.OrdinalIgnoreCase);
         private DateTime _scannedAt = DateTime.MinValue;
         private string? _root;
 
@@ -525,33 +627,43 @@ public static class AssetProxy
             var hex = Hex32.Match(Path.GetFileName(relativePath));
             if (!hex.Success) return null;
 
-            if (_byHex.TryGetValue(hex.Value, out var hit)) return hit;
+            if (Snapshot().TryGetValue(hex.Value, out var hit)) return hit;
 
-            if (DateTime.UtcNow - _scannedAt < TimeSpan.FromSeconds(20)) return null;
-            Scan();
+            lock (_scanGate)
+            {
+                // Another request may have refreshed the map while this one waited for the gate.
+                if (Snapshot().TryGetValue(hex.Value, out hit)) return hit;
+                if (DateTime.UtcNow - _scannedAt < TimeSpan.FromSeconds(20)) return null;
+                Scan();
+            }
 
-            return _byHex.TryGetValue(hex.Value, out hit) ? hit : null;
+            return Snapshot().TryGetValue(hex.Value, out hit) ? hit : null;
+        }
+
+        private Dictionary<string, string> Snapshot()
+        {
+            lock (_mapGate) return _byHex;
         }
 
         private void Scan()
         {
-            _scannedAt = DateTime.UtcNow;
-            _byHex.Clear();
+            var refreshed = new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase);
 
             try
             {
                 _root ??= FindRoot();
-                if (_root is null) return;
-
-                foreach (var outer in Directory.EnumerateDirectories(_root))
+                if (_root is not null)
                 {
-                    foreach (var inner in Directory.EnumerateDirectories(outer))
+                    foreach (var outer in Directory.EnumerateDirectories(_root))
                     {
-                        var data = Path.Combine(inner, "__data");
-                        if (!File.Exists(data)) continue;
+                        foreach (var inner in Directory.EnumerateDirectories(outer))
+                        {
+                            var data = Path.Combine(inner, "__data");
+                            if (!File.Exists(data)) continue;
 
-                        var key = Path.GetFileName(inner);
-                        _byHex[key] = data;
+                            var key = Path.GetFileName(inner);
+                            refreshed[key] = data;
+                        }
                     }
                 }
             }
@@ -559,6 +671,12 @@ public static class AssetProxy
             {
                 // A cache scan failure only means "serve from the CDN instead".
             }
+
+            lock (_mapGate) _byHex = refreshed;
+
+            // Only ever touched while holding _scanGate (Scan is called under it), which is also
+            // where Find reads it - so "when did we last look" stays consistent.
+            _scannedAt = DateTime.UtcNow;
         }
 
         private static string? FindRoot()

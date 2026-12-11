@@ -127,4 +127,71 @@ public class ArtCacheTests : IDisposable
         Assert.Equal("gacksung", ArtPrewarm.VariantFor(10102));
         Assert.Equal("gacksung", ArtPrewarm.VariantFor(11216));
     }
+
+    // ---------------------------------------------------------------- negative cache
+
+    [Fact]
+    public void Misses_RoundTrip_AndSurviveTheNextLaunch()
+    {
+        WriteCatalog([1, 2, 3, 4]);
+        var stamp = ArtCache.EnsureFresh(Paths);
+        Assert.Empty(ArtCache.LoadMisses(Paths, stamp));
+
+        ArtCache.SaveMisses(Paths, stamp, [ArtCache.MissKey("egos", 201011, "normal")]);
+
+        // A fresh process reads the same file: this is what makes the second launch cheap.
+        var reloaded = ArtCache.LoadMisses(Paths, stamp);
+        Assert.Single(reloaded);
+        Assert.Contains("egos/201011_normal", reloaded);
+        Assert.True(File.Exists(Path.Combine(ArtCache.Root(Paths), ".miss")));
+    }
+
+    [Fact]
+    public void Misses_AreDroppedWithTheContent_SoANewBuildIsRescanned()
+    {
+        WriteCatalog([1, 2, 3, 4]);
+        var stamp = ArtCache.EnsureFresh(Paths);
+        ArtCache.SaveMisses(Paths, stamp, ["identities/1347000_gacksung"]);
+
+        // The game patches: the catalog is rewritten, so whatever was unreachable may exist now.
+        WriteCatalog([7, 7, 7, 7, 7]);
+        File.SetLastWriteTimeUtc(CatalogFile, DateTime.UtcNow.AddMinutes(5));
+        ArtCache.ResetVerificationForTests();
+
+        var newStamp = ArtCache.EnsureFresh(Paths);
+        Assert.NotEqual(stamp, newStamp);
+        Assert.Empty(ArtCache.LoadMisses(Paths, newStamp));
+        Assert.False(File.Exists(Path.Combine(ArtCache.Root(Paths), ".miss")),
+            "the wipe must take the negative cache with it");
+    }
+
+    [Fact]
+    public void ForgetMiss_DropsOnlyThePictureThatWasRetried()
+    {
+        WriteCatalog([1, 2, 3, 4]);
+        var stamp = ArtCache.EnsureFresh(Paths);
+        ArtCache.SaveMisses(Paths, stamp,
+        [
+            ArtCache.MissKey("egos", 201011, "normal"),
+            ArtCache.MissKey("identities", 1347000, "gacksung"),
+        ]);
+
+        // The panel's ?refresh=1 retry: one picture gets another chance, the rest stay skipped.
+        ArtCache.ForgetMiss(Paths, "egos", 201011, "normal");
+
+        var left = ArtCache.LoadMisses(Paths, stamp);
+        Assert.Single(left);
+        Assert.Contains("identities/1347000_gacksung", left);
+    }
+
+    [Fact]
+    public void Misses_AreBounded_SoAWeirdAccountCannotGrowTheFileForever()
+    {
+        WriteCatalog([1, 2, 3, 4]);
+        var stamp = ArtCache.EnsureFresh(Paths);
+
+        ArtCache.SaveMisses(Paths, stamp, Enumerable.Range(0, 2500).Select(i => $"identities/{i}_normal"));
+
+        Assert.Equal(2000, ArtCache.LoadMisses(Paths, stamp).Count);
+    }
 }

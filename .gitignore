@@ -10,6 +10,8 @@ data/
 logs/
 plugins/
 static/
+# Static-data extraction cache: machine-specific absolute paths and stamps.
+.static-data.json
 
 # Launcher payloads served by /Lethe.dll etc - binaries, not source.
 modfiles/

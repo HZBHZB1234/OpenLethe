@@ -30,6 +30,10 @@ internal static class TestEnvironment
         // The artwork prewarm decodes every identity and E.G.O this machine has (~320 pictures); a
         // negative delay disables it outright, which is what a hermetic suite wants.
         Environment.SetEnvironmentVariable("ArtPrewarmDelaySeconds", "-1");
+
+        // Same for the asset prefetch: it would reach for the CDN at startup. Tests that exercise
+        // the proxy configure their own upstream and turn it on explicitly if they need to.
+        Environment.SetEnvironmentVariable("AssetPrefetch", "off");
     }
 
     /// Walks up from the test binary to the solution root, then into the resources project.

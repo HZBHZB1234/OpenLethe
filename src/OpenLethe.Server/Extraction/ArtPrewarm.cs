@@ -62,7 +62,12 @@ public sealed class ArtPrewarm(
                 return;
             }
 
-            ArtCache.EnsureFresh(paths, logger);
+            var stamp = ArtCache.EnsureFresh(paths, logger);
+
+            // Pictures this machine could not produce last time (bundle never downloaded, or a mod
+            // invented the id). Re-resolving them costs 1.8-4.8 s each - the first release of this
+            // service spent 87 s per launch proving the same ten pictures were still missing.
+            var misses = ArtCache.LoadMisses(paths, stamp);
 
             var jobs = await EnumerateJobsAsync(stoppingToken);
             if (jobs.Count == 0)
@@ -71,8 +76,17 @@ public sealed class ArtPrewarm(
                 return;
             }
 
+            // Say how much is about to be checked (and how much is skipped by the negative cache)
+            // before the first decode: a warm-up that takes minutes must be distinguishable from a
+            // hung one in a support log, and this line is the only one until 25 pictures are done.
+            logger.LogInformation(
+                "artwork prewarm: {Total} picture(s) to check, {Known} known missing, {OnDisk} already on disk",
+                jobs.Count,
+                jobs.Count(job => misses.Contains(ArtCache.MissKey(job.Kind, job.Id, job.Variant))),
+                jobs.Count(job => File.Exists(ArtCache.FileFor(paths, job.Kind, job.Id, job.Variant))));
+
             var clock = Stopwatch.StartNew();
-            int decoded = 0, present = 0, missing = 0, failed = 0;
+            int decoded = 0, present = 0, missing = 0, known = 0, failed = 0;
 
             foreach (var job in jobs)
             {
@@ -81,6 +95,13 @@ public sealed class ArtPrewarm(
                 if (File.Exists(ArtCache.FileFor(paths, job.Kind, job.Id, job.Variant)))
                 {
                     present++;
+                    continue;
+                }
+
+                var key = ArtCache.MissKey(job.Kind, job.Id, job.Variant);
+                if (misses.Contains(key))
+                {
+                    known++;
                     continue;
                 }
 
@@ -97,13 +118,16 @@ public sealed class ArtPrewarm(
 
                     if (result is null)
                     {
-                        // Not on this machine (the bundle was never downloaded): nothing to cache.
+                        // Not on this machine (the bundle was never downloaded): record it so the
+                        // next launch does not pay for the same answer, and say where it is.
                         missing++;
+                        misses.Add(key);
                         continue;
                     }
 
                     ArtCache.Write(paths, job.Kind, job.Id, job.Variant, result.Png);
                     decoded++;
+                    misses.Remove(key);
 
                     // A full warm-up is a minute of work; say where it is, so a support log does not
                     // look like a hang.
@@ -123,10 +147,15 @@ public sealed class ArtPrewarm(
                 }
             }
 
+            ArtCache.SaveMisses(paths, stamp, misses);
+
+            // The suffix is only there when it has something to say, so the line keeps its shape for
+            // anything that already greps it.
             logger.LogInformation(
-                "artwork prewarm: {Decoded} decoded, {Present} already cached, {Missing} not on this machine, " +
-                "{Failed} failed in {Seconds:F0}s",
-                decoded, present, missing, failed, clock.Elapsed.TotalSeconds);
+                "artwork prewarm: {Decoded} decoded, {Present} already cached, {Missing} not on this machine"
+                + (known > 0 ? " ({Known} known, skipped)" : "")
+                + ", {Failed} failed in {Seconds:F0}s",
+                decoded, present, missing, known, failed, clock.Elapsed.TotalSeconds);
         }
         catch (OperationCanceledException)
         {
