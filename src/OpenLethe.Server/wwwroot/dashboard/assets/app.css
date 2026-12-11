@@ -215,6 +215,29 @@ a:hover { color: #fff; }
 
 .toolbar .grow { flex: 1 1 20rem; }
 
+/* --- search --------------------------------------------------------------- */
+
+/* The filter box and its "12 / 204" counter sit as one field, like the other toolbar controls. */
+.search-field { flex: 1 1 16rem; min-width: 12rem; }
+
+.search-row { display: flex; align-items: center; gap: 0.75rem; }
+
+.input.search {
+  width: 100%;
+  min-height: 2.4rem;
+  font-size: 0.86rem;
+}
+
+/* The counter is a size hint, not a control: dim, monospaced digits, never wider than it needs. */
+.count {
+  flex: none;
+  font: 400 0.76rem/1 var(--mono, monospace);
+  font-variant-numeric: tabular-nums;
+  letter-spacing: 0.04em;
+  color: var(--fg-dim);
+  white-space: nowrap;
+}
+
 .status {
   display: flex;
   align-items: center;
@@ -395,6 +418,11 @@ textarea.input {
 .sinner-nav button:hover { background: rgba(195, 202, 211, 0.06); color: #fff; }
 
 .sinner-nav button[aria-pressed="true"] { background: rgba(195, 202, 211, 0.09); color: var(--fg); }
+
+/* One button per sinner: the name takes the room, the count hugs the right edge. */
+.sinner-nav button { display: flex; align-items: center; justify-content: space-between; gap: 0.75rem; }
+
+.sinner-nav .count { opacity: 0.65; }
 
 .cards {
   flex: 999 1 34rem;

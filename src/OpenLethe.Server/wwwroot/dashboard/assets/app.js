@@ -49,12 +49,16 @@ const STRINGS = {
 
     'egos.title': 'E.G.O',
     'egos.desc': '设置每个 E.G.O 的同步阶段，然后保存。',
+    'egos.hint': '按罪人分组；同步 4 为满。',
     'egos.fail': '读取 E.G.O 失败。',
 
     'sinner': '罪人',
     'all': '全部',
     'level': '等级',
     'uptie': '同步',
+    'search': '搜索',
+    'searchPlaceholder': '搜索名称、罪人或 ID',
+    'noMatch': '没有匹配的条目。',
 
     'save.title': '存档',
     'save.desc': '你的游戏内档案，以及重置游戏状态的工具。',
@@ -150,12 +154,16 @@ const STRINGS = {
 
     'egos.title': 'E.G.O',
     'egos.desc': 'Set the uptie for each E.G.O, then save.',
+    'egos.hint': 'Grouped by sinner; uptie 4 is the maximum.',
     'egos.fail': 'Failed to load E.G.O.',
 
     'sinner': 'Sinner',
     'all': 'All',
     'level': 'Level',
     'uptie': 'Uptie',
+    'search': 'Search',
+    'searchPlaceholder': 'Search name, sinner or id',
+    'noMatch': 'Nothing matches that.',
 
     'save.title': 'Save info',
     'save.desc': 'Your in-game profile, and tools to reset game state.',
@@ -220,8 +228,13 @@ const STRINGS = {
   },
 };
 
+// The panel's own wording language. It follows the launcher - and, through the launcher's "auto"
+// setting, the system UI language - until the player picks one with the language button; only that
+// click is remembered. The provisional 'zh' below is replaced as soon as /dashboard/languages
+// answers (see ensureLanguages), so a machine that is not Chinese opens in English.
 let LANG = localStorage.getItem('ol.lang');
-if (!LANGS.includes(LANG)) LANG = 'zh';
+let langPinned = LANGS.includes(LANG);
+if (!langPinned) LANG = 'zh';
 
 const t = (key) => STRINGS[LANG]?.[key] ?? STRINGS.en[key] ?? key;
 
@@ -232,9 +245,14 @@ const t = (key) => STRINGS[LANG]?.[key] ?? STRINGS.en[key] ?? key;
 // picked - the client's en/jp/kr tables or one of the translation packs installed under the game's
 // lang directory. They are separate settings because wanting an English UI with Korean names is a
 // perfectly reasonable thing to want.
+//
+// Neither one is remembered unless the player changes it here: the server reads the game's own
+// choice (lang/config.json) and the launcher's language on every load, so installing a pack or
+// switching the launcher to another language takes effect on the next page load instead of being
+// frozen by the first visit.
 
 let textLang = localStorage.getItem('ol.textlang') || null;
-let languages = null; // { default, text: [{id,label,kind}], ui: [...] }
+let languages = null; // { default, defaultSource, uiDefault, uiDefaultSource, text: [...], ui: [...] }
 
 async function ensureLanguages() {
   if (languages) return languages;
@@ -243,11 +261,22 @@ async function ensureLanguages() {
   } catch {
     languages = { default: 'en', text: [], ui: [] };
   }
+
+  if (!langPinned) LANG = uiLanguage(languages) ?? LANG;
   if (!textLang || !languages.text.some((entry) => entry.id === textLang)) {
-    textLang = languages.default || 'en';
-    localStorage.setItem('ol.textlang', textLang);
+    textLang = languages.default || 'en'; // not stored: the next load asks again
   }
   return languages;
+}
+
+/// The interface language the server resolved (launcher tag, or the system when it says "auto").
+/// An older server answers without uiDefault, so the browser's own preference is the last resort.
+function uiLanguage(payload) {
+  const served = (payload?.uiDefault || '').toLowerCase();
+  if (LANGS.includes(served)) return served;
+
+  const tag = (navigator.languages?.[0] || navigator.language || '').toLowerCase();
+  return tag.startsWith('zh') ? 'zh' : 'en';
 }
 
 const currentTextLang = () => textLang || 'en';
@@ -364,6 +393,60 @@ async function busy(button, label, work) {
 }
 
 // --- shared chrome ------------------------------------------------------------
+
+/// A filter box for a card grid. `onInput` gets the trimmed, lower-cased text; matching is the
+/// caller's business because the two pages search different fields.
+function searchField(onInput) {
+  return h('input', {
+    class: 'input search',
+    type: 'search',
+    placeholder: t('searchPlaceholder'),
+    'aria-label': t('search'),
+    autocomplete: 'off',
+    spellcheck: 'false',
+    oninput: (event) => onInput(event.target.value.trim().toLowerCase()),
+  });
+}
+
+/// True when `needle` (already lower-cased) names this card. Ids are matched as text too, so a
+/// player who knows "10402" can find it without reading every title.
+function matches(needle, ...fields) {
+  if (!needle) return true;
+  return fields.some((field) => field !== null && field !== undefined
+    && String(field).toLowerCase().includes(needle));
+}
+
+/**
+ * The rail of one button per sinner, shared by the identity and E.G.O pages: a 200-card grid is
+ * unusable without it, and both localize routes already say which sinner each row belongs to.
+ *
+ * `rows` must carry `sinner_id`; a row without one is only reachable through "all". The label is
+ * `row.sinner` for an E.G.O row (whose own `name` is the E.G.O's) and `row.name` for an identity row
+ * (whose `name` IS the sinner's). Counts come from the unfiltered rows, so the rail does not move
+ * while searching.
+ */
+function renderSinnerNav(host, { rows, selected, onPick, label }) {
+  const byId = new Map();
+  const counts = new Map();
+  for (const row of rows) {
+    if (row.sinner_id === undefined || row.sinner_id === null) continue;
+    if (!byId.has(row.sinner_id)) byId.set(row.sinner_id, row.sinner || row.name || `#${row.sinner_id}`);
+    counts.set(row.sinner_id, (counts.get(row.sinner_id) ?? 0) + 1);
+  }
+
+  const button = (id, text, count) => h('button', {
+    type: 'button',
+    'aria-pressed': String(selected === id),
+    onclick: () => onPick(selected === id && id !== null ? null : id),
+  }, text, h('span', { class: 'count' }, String(count)));
+
+  host.replaceChildren(
+    h('span', { class: 'field-label' }, label),
+    button(null, t('all'), rows.length),
+    ...[...byId.entries()]
+      .sort((a, b) => a[0] - b[0])
+      .map(([id, name]) => button(id, name, counts.get(id) ?? 0)));
+}
 
 function hero({ title, desc, action }) {
   return h('header', { class: 'hero' },
@@ -519,10 +602,6 @@ function artUrls(kind, id, variant) {
   }
 }
 
-function showArt() {
-  return artSource !== 'off';
-}
-
 // --- page: identities ---------------------------------------------------------
 
 const gacksungIllust = (id) => (id % 100 === 1 ? 'normal' : 'gacksung');
@@ -536,11 +615,25 @@ async function pageIdentities() {
   let localized = new Map();
   let sinner = null;
   let customOnly = false;
+  let needle = '';
   let status = null; // null | {kind, text}
 
   const listHost = h('ul', { class: 'cards' });
   const navHost = h('nav', { class: 'sinner-nav', 'aria-label': t('sinner') });
   const statusNode = h('p', { class: 'status' });
+  const countNode = h('span', { class: 'count' });
+
+  // One node per identity, reused across repaints: rebuilding 200 cards on every keystroke would
+  // otherwise restart 200 image requests that the browser already finished.
+  const tiles = new Map();
+  const tile = (row) => {
+    const id = row.personality_id;
+    const cached = tiles.get(id);
+    if (cached?.row === row) return cached.node;
+    const node = tileOf(row);
+    tiles.set(id, { row, node });
+    return node;
+  };
 
   const setAll = numberInput({ value: 55, onInput: (v) => { setAllLevel = v; } });
   let setAllLevel = 55;
@@ -563,6 +656,11 @@ async function pageIdentities() {
             onchange: (e) => { customOnly = e.target.checked; paint(); },
           }),
           t('identities.customOnly')),
+        h('div', { class: 'field search-field' },
+          h('span', { class: 'field-label' }, t('search')),
+          h('div', { class: 'search-row' },
+            searchField((value) => { needle = value; paint(); }),
+            countNode)),
         h('div', { class: 'grow' }, statusNode)),
       h('div', { class: 'split' }, navHost, listHost)));
 
@@ -578,44 +676,25 @@ async function pageIdentities() {
       status ? status.text : t('identities.hint'));
   }
 
-  function sinners() {
-    const byId = new Map();
-    for (const row of rows) {
-      if (row.sinner_id === undefined || row.sinner_id === null) continue;
-      if (!byId.has(row.sinner_id)) byId.set(row.sinner_id, row.name || `#${row.sinner_id}`);
-    }
-    return [...byId.entries()].sort((a, b) => a[0] - b[0]);
-  }
-
-  function paintNav() {
-    // Spread the buttons: replaceChildren takes nodes, and a nested array becomes its join().
-    navHost.replaceChildren(
-      h('span', { class: 'field-label' }, t('sinner')),
-      h('button', {
-        type: 'button', 'aria-pressed': String(sinner === null),
-        onclick: () => { sinner = null; paint(); },
-      }, t('all')),
-      ...sinners().map(([id, name]) => h('button', {
-        type: 'button',
-        'aria-pressed': String(sinner === id),
-        onclick: () => { sinner = sinner === id ? null : id; paint(); },
-      }, name)));
-  }
-
   function visible() {
     return rows.filter((row) => {
       if (sinner !== null && row.sinner_id !== sinner) return false;
       if (customOnly && !row.custom) return false;
-      return true;
+      return matches(needle, row.title, row.name, row.personality_id);
     });
   }
 
   function paint() {
-    paintNav();
+    renderSinnerNav(navHost, {
+      rows, selected: sinner, label: t('sinner'),
+      onPick: (id) => { sinner = id; paint(); },
+    });
+
     const shown = visible();
-    listHost.replaceChildren(...shown.map(tileOf));
+    countNode.textContent = `${shown.length} / ${rows.length}`;
+    listHost.replaceChildren(...shown.map(tile));
     if (shown.length === 0) {
-      listHost.replaceChildren(h('li', { class: 'hint' }, '—'));
+      listHost.replaceChildren(h('li', { class: 'hint' }, rows.length === 0 ? '—' : t('noMatch')));
     }
   }
 
@@ -645,6 +724,7 @@ async function pageIdentities() {
           list: rows.map((row) => ({ ...row, level: Number(row.level), gacksung: Number(row.gacksung) })),
         });
         rows = join(result?.list ?? rows);
+        tiles.clear(); // the response carries fresh objects: their nodes have to be rebuilt
         setStatus('ok', `${t('saved')} ${t('identities.hint')}`);
         paint();
       });
@@ -679,6 +759,7 @@ async function pageIdentities() {
       ]);
       localized = new Map((localize ?? []).map((entry) => [entry.id, entry]));
       rows = join(personalities?.list ?? []);
+      tiles.clear();
       paint();
     } catch (error) {
       setStatus('err', t('identities.fail'));
@@ -696,31 +777,76 @@ async function pageEgos() {
 
   const saveButton = h('button', { class: 'btn', type: 'button', onclick: save }, t('save'));
   const listHost = h('ul', { class: 'cards' });
+  const navHost = h('nav', { class: 'sinner-nav', 'aria-label': t('sinner') });
+  const countNode = h('span', { class: 'count' });
+
   let rows = [];
   let names = new Map();
+  let sinner = null;
+  let needle = '';
+
+  // Same node cache as the identity grid: filtering must not re-request the artwork.
+  const tiles = new Map();
+  const tile = (row) => {
+    const id = row.ego_id;
+    const cached = tiles.get(id);
+    if (cached?.row === row) return cached.node;
+    const node = tileOf(row);
+    tiles.set(id, { row, node });
+    return node;
+  };
 
   mount(
     hero({ title: t('egos.title'), desc: t('egos.desc'), action: saveButton }),
-    h('div', { class: 'page' }, h('div', { class: 'split' }, listHost)));
+    h('div', { class: 'page' },
+      h('div', { class: 'toolbar' },
+        h('div', { class: 'field search-field' },
+          h('span', { class: 'field-label' }, t('search')),
+          h('div', { class: 'search-row' },
+            searchField((value) => { needle = value; paint(); }),
+            countNode)),
+        h('div', { class: 'grow' },
+          h('p', { class: 'hint' }, t('egos.hint')))),
+      h('div', { class: 'split' }, navHost, listHost)));
 
   /// The update response is the stored column - ids and uptie only. Re-join the names onto it,
   /// otherwise every card turns into "#20101" the moment the user saves.
   function applyNames(list) {
     return (list ?? []).map((row) => {
       const named = names.get(row.ego_id);
-      return { ...row, name: named?.name ?? '', sinner: named?.sinner ?? '' };
+      return {
+        ...row,
+        name: named?.name ?? '',
+        sinner: named?.sinner ?? '',
+        sinner_id: named?.sinner_id ?? null,
+      };
+    });
+  }
+
+  function visible() {
+    return rows.filter((row) => {
+      if (sinner !== null && row.sinner_id !== sinner) return false;
+      return matches(needle, row.name, row.sinner, row.ego_id);
     });
   }
 
   function paint() {
-    listHost.replaceChildren(...rows.map(tileOf));
+    renderSinnerNav(navHost, {
+      rows, selected: sinner, label: t('sinner'),
+      onPick: (id) => { sinner = id; paint(); },
+    });
+
+    const shown = visible();
+    countNode.textContent = `${shown.length} / ${rows.length}`;
+    listHost.replaceChildren(...shown.map(tile));
+    if (shown.length === 0) {
+      listHost.replaceChildren(h('li', { class: 'hint' }, rows.length === 0 ? '—' : t('noMatch')));
+    }
   }
 
   function tileOf(row) {
     const label = row.name || `#${row.ego_id}`;
     return h('li', { class: 'tile' },
-      // The artwork host serves .png; its .webp sibling 404s (the official page still asks for
-      // .webp, which is why it shows empty frames). Fall back to .webp in case that ever flips.
       art(artUrls('egos', row.ego_id, 'normal'), label, { cover: 'center' }),
       h('h3', null, label),
       h('p', { class: 'meta' }, `#${row.ego_id}`, row.sinner ? ` · ${row.sinner}` : ''),
@@ -736,6 +862,7 @@ async function pageEgos() {
           list: rows.map((row) => ({ ...row, gacksung: Number(row.gacksung) })),
         });
         rows = result?.list ? applyNames(result.list) : rows;
+        tiles.clear();
         toast(t('saved'), 'ok');
         paint();
       });
@@ -1239,6 +1366,7 @@ textLangSelect.addEventListener('change', () => {
 const langButton = document.getElementById('opt-lang');
 langButton.addEventListener('click', () => {
   LANG = LANG === 'zh' ? 'en' : 'zh';
+  langPinned = true; // an explicit choice; only this is remembered
   localStorage.setItem('ol.lang', LANG);
   document.documentElement.lang = LANG === 'zh' ? 'zh-Hans' : 'en';
   paintChrome();
