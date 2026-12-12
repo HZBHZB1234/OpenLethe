@@ -99,6 +99,47 @@ public class AssetProxyCacheTests : IDisposable
     }
 
     [Fact]
+    public async Task CopyFetchedEarlierThisLaunch_SurvivesTheTtl()
+    {
+        // The launch can be slow: the prefetch arms the cache at server start, the player may only
+        // reach the login page minutes later. A one-second window makes the TTL run out while the
+        // request still belongs to the same launch - which is exactly the 2026-12-12 incident.
+        var upstream = new CountingUpstream();
+        using var f = new Factory(upstream, _cacheDir, "1");
+        using var client = f.CreateClient();
+
+        await client.GetAsync(HashUrl);
+        await Task.Delay(1500);
+        var second = await client.GetAsync(HashUrl);
+
+        Assert.Equal(HttpStatusCode.OK, second.StatusCode);
+        // Before the launch rule this was 2, and the login page paid a CDN round trip for a file
+        // this very process had already fetched.
+        Assert.Equal(1, upstream.Calls);
+    }
+
+    [Fact]
+    public void WrittenByThisLaunch_SeparatesAnOlderCopy_AndTheTtlStillBoundsIt()
+    {
+        var root = Path.Combine(_cacheDir, "files", "launch-check");
+        Directory.CreateDirectory(root);
+
+        var armed = Path.Combine(root, "armed.bin");
+        File.WriteAllBytes(armed, [1, 2, 3]);
+        Assert.True(AssetFiles.WrittenByThisLaunch(armed));
+
+        var older = Path.Combine(root, "older.bin");
+        File.WriteAllBytes(older, [1, 2, 3]);
+        File.SetLastWriteTimeUtc(older, DateTime.UtcNow.AddDays(-2));
+        Assert.False(AssetFiles.WrittenByThisLaunch(older));
+
+        // A 1 ms window: the launch copy answers anyway, the copy an earlier process left behind
+        // does not - that asymmetry is the whole change.
+        Assert.True(AssetFiles.IsFresh(armed, TimeSpan.FromMilliseconds(1)));
+        Assert.False(AssetFiles.IsFresh(older, TimeSpan.FromMilliseconds(1)));
+    }
+
+    [Fact]
     public async Task ExpiredCache_IsReplayed_WhenTheUpstreamIsDown()
     {
         var upstream = new CountingUpstream();

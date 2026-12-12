@@ -17,6 +17,13 @@ namespace OpenLethe.Server.Handlers;
 /// *client*, so a content update arrives as a new path - a new cache key - and can never be hidden
 /// by a stale copy. What the window can hide is only a re-upload inside the same build directory,
 /// for at most the TTL.
+///
+/// A copy this process fetched itself is served for the rest of the launch even once the window has
+/// run out. The prefetcher's entire job is to have these files ready *before* the client asks, and a
+/// player who takes ten minutes on the title screen must not turn that work into a second round trip
+/// (measured 2026-12-12: prefetch at 10:02, the client asked for the two manifests at 10:14:35 /
+/// 10:14:39, the 600 s window had just expired, and the login page paid the CDN again). The window
+/// still bounds every copy an *earlier* process left behind, which is what it was for.
 internal static class AssetFiles
 {
     internal const string DefaultCdnBase = "https://download.limbuscompanycdn.org";
@@ -56,10 +63,34 @@ internal static class AssetFiles
         return seconds > 0 ? TimeSpan.FromSeconds(seconds) : TimeSpan.Zero;
     }
 
-    /// <summary>True when the file exists and was fetched less than <paramref name="ttl"/> ago.</summary>
-    internal static bool IsFresh(string? path, TimeSpan ttl) =>
-        ttl > TimeSpan.Zero && !string.IsNullOrEmpty(path) && File.Exists(path) &&
-        DateTime.UtcNow - File.GetLastWriteTimeUtc(path) < ttl;
+    /// <summary>
+    /// The moment this process started touching the cache, minus a second of slack for filesystem
+    /// timestamp granularity (a file written in the same tick can otherwise sort before it). Every
+    /// write goes through <see cref="Store"/>, which cannot run before this initializer, so
+    /// "mtime &gt;= LaunchStartUtc" means "this server wrote it during this launch".
+    ///
+    /// No process-creation timestamp on purpose: `Process.StartTime` throws on hosts that refuse the
+    /// query, and a static initializer that throws would take the whole cache down with it.
+    /// </summary>
+    private static readonly DateTime LaunchStartUtc = DateTime.UtcNow.AddSeconds(-1);
+
+    /// <summary>True for a cache file this process wrote, i.e. one armed during this launch.</summary>
+    internal static bool WrittenByThisLaunch(string? path) =>
+        !string.IsNullOrEmpty(path) && File.Exists(path) &&
+        File.GetLastWriteTimeUtc(path) >= LaunchStartUtc;
+
+    /// <summary>
+    /// True when the copy may answer the request: written by this launch (see the class comment) or
+    /// fetched less than <paramref name="ttl"/> ago. A zero/negative TTL still means "ask the CDN
+    /// every time" - the prefetcher does not run in that mode, so nothing gets armed either.
+    /// </summary>
+    internal static bool IsFresh(string? path, TimeSpan ttl)
+    {
+        if (ttl <= TimeSpan.Zero || string.IsNullOrEmpty(path) || !File.Exists(path)) return false;
+
+        return WrittenByThisLaunch(path)
+            || DateTime.UtcNow - File.GetLastWriteTimeUtc(path) < ttl;
+    }
 
     /// <summary>
     /// Where small non-bundle responses are kept for offline launches. The launcher sets

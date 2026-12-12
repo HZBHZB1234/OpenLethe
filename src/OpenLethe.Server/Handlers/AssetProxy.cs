@@ -133,7 +133,13 @@ public static class AssetProxy
                     var fresh = AssetFiles.Existing(cacheRoot, rel);
                     if (AssetFiles.IsFresh(fresh, ttl))
                     {
-                        trace.Record(log, rel, "cached catalog (ttl)");
+                        // Two labels, not one: a copy this process fetched (the prefetcher, or an
+                        // earlier request in the same launch) says "the warm-up worked", while a
+                        // copy inside the window says "the window worked". Support logs need to tell
+                        // those apart - see AssetFiles' class comment for why it matters.
+                        trace.Record(log, rel, AssetFiles.WrittenByThisLaunch(fresh)
+                            ? "cached catalog (this launch)"
+                            : "cached catalog (ttl)");
                         return Results.File(fresh!, "application/octet-stream");
                     }
 
@@ -214,7 +220,9 @@ public static class AssetProxy
                 var fresh = AssetFiles.Existing(cacheRoot, rel);
                 if (AssetFiles.IsFresh(fresh, ttl))
                 {
-                    trace.Record(log, rel, "cached (ttl)");
+                    trace.Record(log, rel, AssetFiles.WrittenByThisLaunch(fresh)
+                        ? "cached (this launch)"
+                        : "cached (ttl)");
                     return Results.File(fresh!, "application/octet-stream");
                 }
 
@@ -569,13 +577,16 @@ public static class AssetProxy
                 {
                     case "bundled catalog": _bundledCatalog++; break;
                     case "cached catalog": _cachedCatalog++; break;
-                    // The four answers that never touch the network: a Unity-cache bundle, a cached
-                    // small file, and the catalog copies (fresh and stale). The two TTL labels are only
-                    // reachable inside the freshness window, which is what they exist to show.
+                    // The answers that never touch the network: a Unity-cache bundle, a cached
+                    // small file, and the catalog copies (this launch, TTL window, stale). The
+                    // "this launch" labels are the prefetcher's receipt: the copy exists because
+                    // this process fetched it before the client asked.
+                    case "cached catalog (this launch)": _cachedCatalog++; break;
                     case "cached catalog (ttl)": _cachedCatalog++; break;
                     case "cached catalog (stale)": _cachedCatalog++; break;
                     case "unity cache": _cache++; break;
                     case "offline cache": _cache++; break;
+                    case "cached (this launch)": _cache++; break;
                     case "cached (ttl)": _cache++; break;
                     case "cdn catalog": _cdn++; break;
                     case "cdn": _cdn++; break;
