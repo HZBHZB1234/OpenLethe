@@ -52,10 +52,27 @@ public sealed class AssetPrefetch(
             var ttl = AssetFiles.Ttl(cfg);
             var gateHeader = cfg["AssetCdnHeader"] ?? AssetFiles.DefaultCdnHeaderValue;
 
+            // A `private` session must not warm anything it is not allowed to fetch: the recorded
+            // targets come from an earlier launch that may well have run in `cdn` mode, whose
+            // origins are official hosts. Allowing the replay would be the one way the startup
+            // warm-up could still reach Project Moon after the mode was tightened.
+            var mode = AssetUpstream.ModeOf(cfg);
+            var cdnBase = (cfg["AssetCdnBase"] ?? (mode == AssetMode.Cdn ? AssetFiles.DefaultCdnBase : "")).TrimEnd('/');
+            var cdnMap = AssetUpstream.MapOf(cfg);
+            if (mode == AssetMode.Private)
+                AssetUpstream.Validate(mode, cdnBase, cdnMap, logger);
+
             var warmed = 0;
             foreach (var (name, rel, origin) in Targets(root))
             {
                 ct.ThrowIfCancellationRequested();
+
+                if (!AssetUpstream.Allows(mode, origin, cdnBase, cdnMap))
+                {
+                    logger.LogInformation(
+                        "asset prefetch: {Name} 的上游 {Origin} 不在 private 模式允许的范围内，跳过", name, origin);
+                    continue;
+                }
 
                 var fresh = AssetFiles.Existing(root, rel);
                 if (AssetFiles.IsFresh(fresh, ttl))
@@ -182,10 +199,13 @@ public sealed class AssetPrefetch(
 
                 if (!Uri.TryCreate(url, UriKind.Absolute, out var uri)) continue;
 
-                var cdnBase = (cfg["AssetCdnBase"] ?? AssetFiles.DefaultCdnBase).TrimEnd('/');
-                var origin = uri.Host.Equals("download.limbuscompanycdn.org", StringComparison.OrdinalIgnoreCase)
-                    ? cdnBase
-                    : $"{uri.Scheme}://{uri.Authority}";
+                // Same rule as the request path: `private` never builds an upstream out of the
+                // host the game's settings.json names - it may only replay a configured base,
+                // and a bucket nobody configured yields no target at all (the loop skips nulls).
+                var mode = AssetUpstream.ModeOf(cfg);
+                var cdnBase = (cfg["AssetCdnBase"] ?? (mode == AssetMode.Cdn ? AssetFiles.DefaultCdnBase : "")).TrimEnd('/');
+                var origin = AssetUpstream.Resolve(mode, uri.Host.ToLowerInvariant(), cdnBase, AssetUpstream.MapOf(cfg));
+                if (string.IsNullOrEmpty(origin)) return null;
 
                 return (uri.AbsolutePath.TrimStart('/'), origin);
             }

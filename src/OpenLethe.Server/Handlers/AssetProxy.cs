@@ -1,3 +1,4 @@
+using System.Text.Json;
 using System.Text.RegularExpressions;
 
 namespace OpenLethe.Server.Handlers;
@@ -29,12 +30,14 @@ namespace OpenLethe.Server.Handlers;
 ///   2. a bundle (`..._&lt;32hex&gt;.bundle`) that the client did **not** have cached - the 32-hex
 ///      is the cache's inner directory name, so a local copy is found without parsing the
 ///      catalog; failing that, `AssetFetchMode=cdn` fetches it from the official CDN (with the
-///      gate header the client itself does not send) and `local` answers 404.
+///      gate header the client itself does not send), private fetches it from the operator's
+///      mirror only, and local answers 404. See <see cref="AssetUpstream"/> for the three modes
+///      and the one rule they must never break: no Project Moon origin when the mode forbids it.
 ///   3. small text files (data-patch manifests, hashes) - freshness first, then `cdn` fetches and
 ///      keeps a local copy; when the CDN is unreachable the copy is replayed, and `local` serves it
 ///      directly. This is what makes the second, fully offline launch work: the two patch manifests
 ///      are asked for on every launch and have no bundled equivalent.
-///   4. anything else under the build path - same two modes.
+///   4. anything else under the build path - same three modes.
 ///
 /// Nothing here ever touches the Steam-managed bundles under `StreamingAssets/aa`: those are
 /// resolved by Addressables' local provider through `{Addressables.RuntimePath}` and never
@@ -66,8 +69,16 @@ public static class AssetProxy
         var paths = app.ServiceProvider.GetRequiredService<LocalPaths>();
         var cfg = app.ServiceProvider.GetRequiredService<IConfiguration>();
 
-        var localOnly = string.Equals(cfg["AssetFetchMode"], "local", StringComparison.OrdinalIgnoreCase);
-        var cdnBase = (cfg["AssetCdnBase"] ?? DefaultCdnBase).TrimEnd('/');
+        var log = app.ServiceProvider.GetRequiredService<ILoggerFactory>().CreateLogger(typeof(AssetProxy));
+
+        // Shell, local or private upstream - and `private` refuses to start when its configuration
+        // cannot keep the promise (no upstream, or an official one). See AssetUpstream.
+        var mode = AssetUpstream.ModeOf(cfg);
+        var localOnly = mode == AssetMode.Local;
+        var cdnBase = (cfg["AssetCdnBase"] ?? (mode == AssetMode.Cdn ? DefaultCdnBase : "")).TrimEnd('/');
+        var cdnMap = AssetUpstream.MapOf(cfg);
+        AssetUpstream.Validate(mode, cdnBase, cdnMap, log);
+
         var cdnHeader = cfg["AssetCdnHeader"] ?? DefaultCdnHeaderValue;
 
         // `bundled` is an explicit request for the install copy; `local` means "never touch the
@@ -75,6 +86,28 @@ public static class AssetProxy
         // downloaded against) and only falls back to the install copy.
         var preferBundled = string.Equals(cfg["AssetCatalogSource"], "bundled", StringComparison.OrdinalIgnoreCase);
         var catalogFromCdn = !preferBundled && !localOnly;
+        var modeName = AssetUpstream.NameOf(mode);
+
+        // The launch decision has to be visible in one line: the client checks it through
+        // /portablelethe/info, and a human reading server.log must reach the same conclusion.
+        log.LogInformation(
+            "aa: asset mode={Mode} upstream={Upstream} map={Map} catalog={CatalogSource} gate-header={Gate}",
+            modeName,
+            cdnBase.Length == 0 ? "(none)" : cdnBase,
+            cdnMap.Count == 0 ? "(none)" : string.Join(" ", cdnMap.Select(p => $"{p.Key}=>{p.Value}")),
+            cfg["AssetCatalogSource"] ?? "cdn",
+            string.IsNullOrEmpty(cdnHeader) ? "(none)" : cdnHeader);
+
+        if (mode == AssetMode.Private && !cdnMap.ContainsKey("downloadfmod.limbuscompanycdn.org"))
+        {
+            // Not fatal - a private mirror may well carry both buckets under one base - but it is
+            // the single most likely reason a community launch asks for two files and gets 404s.
+            log.LogWarning(
+                "aa: private 模式下 downloadfmod/downloadcommon 两个桶没有单独的映射；"
+                + "若镜像只搬了 Addressables 那棵树，这两个补丁清单会 404。"
+                + "可用 AssetCdnMap=\"downloadfmod.limbuscompanycdn.org=<镜像>;downloadcommon.limbuscompanycdn.org=<镜像>\" 指定，"
+                + "或把这两个文件放进 state\\aacache\\files\\ 让本地缓存应答。");
+        }
 
         if (preferBundled)
         {
@@ -113,7 +146,7 @@ public static class AssetProxy
             // CDN is several buckets - `download.` for content, `downloadfmod.` for the FMOD
             // patch manifest, `downloadcommon.` for the localize one - and replaying them all
             // against a single host answers 404 on two of the three.
-            var origin = ResolveOrigin(TakeOrigin(ref rel), cdnBase);
+            var origin = ResolveOrigin(mode, TakeOrigin(ref rel), cdnBase, cdnMap) ?? "";
 
             var name = Path.GetFileName(rel);
 
@@ -256,7 +289,41 @@ public static class AssetProxy
         // Bundles are multi-megabyte; the 15s global handler budget is not a download budget.
         .DisableRequestTimeout();
 
+        // The client's policy check. It answers what THIS process resolved - mode, upstream, map,
+        // version - so a community launch can prove "this server will not ask the official CDN"
+        // before the game sends anything. A package that predates this route answers 404, which
+        // the client treats as "cannot promise it" and refuses to launch: silently proceeding is
+        // what would hand the two patch-manifest buckets back to `downloadfmod.limbuscompanycdn.org`.
+        app.MapGet("/portablelethe/info", () => Results.Json(new
+        {
+            assetMode = modeName,
+            assetUpstream = cdnBase,
+            assetMap = cdnMap,
+            assetCatalogSource = cfg["AssetCatalogSource"] ?? "cdn",
+            officialFallback = mode == AssetMode.Cdn,
+            version = ReadServerVersion(paths),
+        }));
+
         return app;
+    }
+
+    /// <summary>Version marker the packaging script writes into the package.</summary>
+    private static string? ReadServerVersion(LocalPaths paths)
+    {
+        try
+        {
+            var file = Path.Combine(paths.ContentRoot, "server-version.json");
+            if (!File.Exists(file)) return null;
+
+            using var doc = JsonDocument.Parse(File.ReadAllBytes(file));
+            return doc.RootElement.TryGetProperty("version", out var value) && value.ValueKind == JsonValueKind.String
+                ? value.GetString()
+                : null;
+        }
+        catch (Exception e) when (e is JsonException or IOException or UnauthorizedAccessException)
+        {
+            return null;
+        }
     }
 
     private static IResult ServeBundled(LocalPaths paths, string fileName, ILogger log)
@@ -434,13 +501,13 @@ public static class AssetProxy
     }
 
     /// <summary>
-    /// The bucket to fetch from: an explicit host wins, except for the main bucket, which stays
-    /// overridable through `AssetCdnBase` so a mirror can still be configured.
+    /// The bucket to fetch from, or null when this process must not fetch it at all. The rule
+    /// lives in <see cref="AssetUpstream"/> so the client's `/portablelethe/info` check and this
+    /// handler cannot disagree about what "private" means.
     /// </summary>
-    private static string ResolveOrigin(string? host, string cdnBase) =>
-        string.IsNullOrEmpty(host) || host.Equals("download.limbuscompanycdn.org", StringComparison.OrdinalIgnoreCase)
-            ? cdnBase
-            : $"https://{host}";
+    private static string? ResolveOrigin(
+        AssetMode mode, string? host, string cdnBase, IReadOnlyDictionary<string, string> map) =>
+        AssetUpstream.Resolve(mode, host, cdnBase, map);
 
     /// <summary>
     /// Fetches a small file whole (the catalog is ~6 MB) so a failed upstream can be answered
