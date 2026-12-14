@@ -4,10 +4,10 @@ namespace OpenLethe.Server;
 
 // Retail MD shop economics. Two static tables drive every price and slot count the shop
 // endpoints hand out, and neither was read anywhere in the server before this file:
-//   * mirrordungeon-07-extreme.json list[0] - shop.heal / shop.upgradePersonality /
-//     shop.changeFormation / shop.refreshShop / shop.shopInfoByType, plus restingEvent (the
-//     pre-run rest menu) and the egoGift* toggles.
-//   * mirror-dungeon-common-data-md7.json - shopRefreshCostPerCount,
+//   * mirrordungeon-<season>-extreme.json list[0] (the current season's file, via SeasonTables) -
+//     shop.heal / shop.upgradePersonality / shop.changeFormation / shop.refreshShop /
+//     shop.shopInfoByType, plus restingEvent (the pre-run rest menu) and the egoGift* toggles.
+//   * mirror-dungeon-common-data-<season>.json - shopRefreshCostPerCount,
 //     shopKeywordRefreshWeightMultiplier, maxRestingCountForPersonality, acquireChipPerFloor.
 // Everything the shop charges or offers resolves through here so the numbers cannot drift from
 // retail again. Field names mirror the JSON verbatim (StaticData binds by name).
@@ -85,8 +85,10 @@ public sealed class MdRestingEventTable
 public static class MdShopTable
 {
     // Same file (and same list[0] slice) MdUpgradePersonalityCost / MdEnemyBuffPool already read.
+    // The CURRENT season's file - see SeasonTables (a pinned season reads an absent file and the
+    // whole shop table comes back empty).
     private static readonly Lazy<MdDungeonInfo> Dungeon = new(() =>
-        StaticData.GetListFromFile<MdDungeonInfo>("static-data/mirrordungeon/mirrordungeon-07-extreme.json")
+        SeasonTables.Load<MdDungeonInfo>("mirrordungeon", "mirrordungeon-{0:00}-extreme.json")
             .FirstOrDefault() ?? new MdDungeonInfo());
 
     public static MdShopTableInfo Shop => Dungeon.Value.shop;

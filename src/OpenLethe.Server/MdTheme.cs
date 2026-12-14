@@ -100,7 +100,7 @@ public static class MdThemeData
 }
 
 // Static per-floor enemy-buff candidate pool (992xxx ids), keyed on cn.f (the floor being
-// cleared). Sourced from mirrordungeon-07-extreme.json list[0].floors[cn.f].enemyBuffPool.
+// cleared). Sourced from mirrordungeon-<season>-extreme.json list[0].floors[cn.f].enemyBuffPool.
 // GetEgogiftWithEnemyBuf.pool_v2 is a random subset of this (masked in replay); the source
 // set is byte-guarded by a unit test.
 public sealed class MdDungeonFloorInfo
@@ -110,6 +110,9 @@ public sealed class MdDungeonFloorInfo
 
 public sealed class MdDungeonInfo
 {
+    // The season this file describes (mirrordungeon-<season>-extreme.json carries its own id: 7 in
+    // the -07 file, 8 in -08). Lets a reader - and the tests - pin WHICH season's file answered.
+    public long id;
     public List<MdDungeonFloorInfo> floors = new();
     public MdDungeonShopInfo shop = new();
     // The pre-run rest menu (heal / changeFormation / upgrade toggles) - same file, same slice.
@@ -119,7 +122,7 @@ public sealed class MdDungeonInfo
 // One personality-upgrade option offered by the MD shop. `index` == the request's idx;
 // `price` is the cost in module points (detectingPrice/detectingStarLight cover the
 // isDetected/useStarlight paths, unused by this capture). Sourced from
-// mirrordungeon-07-extreme.json list[0].shop.upgradePersonality.
+// mirrordungeon-<season>-extreme.json list[0].shop.upgradePersonality.
 public sealed class MdUpgradePersonalityOption
 {
     public long index;
@@ -139,7 +142,7 @@ public static class MdUpgradePersonalityCost
 {
     private static readonly Lazy<List<MdUpgradePersonalityOption>> Options = new(() =>
     {
-        var lst = StaticData.GetListFromFile<MdDungeonInfo>("static-data/mirrordungeon/mirrordungeon-07-extreme.json");
+        var lst = SeasonTables.Load<MdDungeonInfo>("mirrordungeon", "mirrordungeon-{0:00}-extreme.json");
         return lst.Count > 0 ? lst[0].shop.upgradePersonality : new List<MdUpgradePersonalityOption>();
     });
 
@@ -207,7 +210,7 @@ public static class MdEnemyBuffPool
 {
     private static readonly Lazy<List<MdDungeonFloorInfo>> Floors = new(() =>
     {
-        var lst = StaticData.GetListFromFile<MdDungeonInfo>("static-data/mirrordungeon/mirrordungeon-07-extreme.json");
+        var lst = SeasonTables.Load<MdDungeonInfo>("mirrordungeon", "mirrordungeon-{0:00}-extreme.json");
         return lst.Count > 0 ? lst[0].floors : new List<MdDungeonFloorInfo>();
     });
 
@@ -255,7 +258,7 @@ public sealed class MdConstraintFile
 public static class MdConstraints
 {
     private static readonly Lazy<MdConstraintFile> File = new(() =>
-        StaticData.GetListFromFile<MdConstraintFile>("static-data/mirrordungeon-constraint/mirrordungeon-constraint-07.json")
+        SeasonTables.Load<MdConstraintFile>("mirrordungeon-constraint", "mirrordungeon-constraint-{0:00}.json")
             .FirstOrDefault() ?? new MdConstraintFile());
 
     /// The floor's constraint ids in file order with the table's replacementRules applied against
@@ -313,7 +316,7 @@ public static class MdEgoGrades
     public static int SlotFor(long egoId) => Map.Value.TryGetValue(egoId, out var g) ? g : 0;
 }
 
-// MD exit-reward table (mirrordungeon-07-extreme.json list[0].rewardInfo.
+// MD exit-reward table (mirrordungeon-<season>-extreme.json list[0].rewardInfo.
 // exitRewardListByCondition) - a per-floor {clearedfloorIndex[, hardCountOfThisWeek]} tiered
 // reward list. `rewardElements` reuses the Wire `Element` {type,id,num} shape (StaticData's
 // JsonPropertyName("type") on `type_` binds it directly, no separate static type needed).
@@ -352,7 +355,7 @@ public static class MdExitRewardTable
 {
     private static readonly Lazy<List<MdExitRewardTier>> Tiers = new(() =>
     {
-        var lst = StaticData.GetListFromFile<MdExitRewardDungeon>("static-data/mirrordungeon/mirrordungeon-07-extreme.json");
+        var lst = SeasonTables.Load<MdExitRewardDungeon>("mirrordungeon", "mirrordungeon-{0:00}-extreme.json");
         return lst.Count > 0 ? lst[0].rewardInfo.exitRewardListByCondition : new List<MdExitRewardTier>();
     });
 

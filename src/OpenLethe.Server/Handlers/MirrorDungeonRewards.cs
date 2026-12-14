@@ -85,9 +85,10 @@ public static class MirrorDungeonRewardsEndpoints
 
             // Every pack and gift counts as explored, the account's uploaded ones included (the
             // request's MdCatalog) - left out, the compendium showed them as never picked.
+            // RecordIds is the season's obtainable set (476 in MD8), not the whole gift table.
             var body = new GetMirrorDungeonEgoGiftRecordResult
             {
-                acquiredegogifts = MdEgoData.AllIds(),
+                acquiredegogifts = MdEgoData.RecordIds(),
                 themeFloorIds = new MdThemePool().pools.Values.Select(t => t.id).ToList(),
             };
             return Results.Json(global::ResponsePacket<GetMirrorDungeonEgoGiftRecordResult>.Ok(body, recordId), global::PacketJson.Options);

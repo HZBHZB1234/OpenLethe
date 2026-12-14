@@ -80,6 +80,35 @@ public static class StaticData
         return result;
     }
 
+    /// Every indexed data file, relative to the data root and '/'-separated. For callers that pick
+    /// a file by NAME (the current season's dungeon tables, say) instead of scanning a table folder.
+    public static IReadOnlyList<string> FileNames => DataFiles;
+
+    /// Reads every data file whose FILE NAME starts with filePrefix (e.g. "ego-gift-"), in index
+    /// order. Only the leaf is matched, so both layouts answer the same way.
+    ///
+    /// The flat layout loses the FOLDER a TextAsset came from, and a table name can be a prefix of
+    /// a longer one, so a folder scan folds the season's gift tables into the shorter "ego-gift"
+    /// table: <c>ego-gift-mirrordungeon2..8.json</c> are unreachable that way and a gift table read
+    /// through GetList stops at 46 of the season's 476 rows. A name prefix does not have that
+    /// ambiguity (nothing else starts with "ego-gift-mirrordungeon-"), which is what makes it the
+    /// right tool here - keep using GetList for tables whose FILES follow &lt;table&gt;-&lt;key&gt;.json.
+    public static List<T> GetListByFileNamePrefix<T>(string filePrefix)
+    {
+        var result = new List<T>();
+
+        foreach (var rel in DataFiles)
+        {
+            var leaf = Path.GetFileName(rel);
+            if (!leaf.StartsWith(filePrefix, StringComparison.OrdinalIgnoreCase)) continue;
+            if (!leaf.EndsWith(".json", StringComparison.OrdinalIgnoreCase)) continue;
+
+            var doc = ReadJson<ValList<T>>(Path.Combine(DataRoot, rel));
+            if (doc?.list is not null) result.AddRange(doc.list);
+        }
+        return result;
+    }
+
     /// Like GetList, but matches the ONE file whose name ends with resourcePath (e.g. a specific
     /// file within a folder that holds several JSON files). Empty if not found / bad json.
     public static List<T> GetListFromFile<T>(string resourcePath)
