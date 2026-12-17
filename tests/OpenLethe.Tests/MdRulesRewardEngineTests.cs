@@ -291,7 +291,9 @@ public class MdRulesRewardEngineTests
         Assert.Equal(9014, run.Gifts.Items[1].Oid);
         Assert.Equal(2, run.RewardEvents.Count);
         Assert.All(run.RewardEvents, e => Assert.Equal("GetConfirmedEgogiftOnWinBattle", e.Rt));
-        Assert.Equal(new List<long> { 9014 }, run.RewardEvents[0].Pool);
+        // The confirmed pool carries what actually landed: 9014 was owned, so the popup names
+        // the Vestige it turned into (retail seq146: pool [9993]), not the raw rewardList id.
+        Assert.Equal(new List<long> { vestige }, run.RewardEvents[0].Pool);
         Assert.Equal(new List<long> { 9103 }, run.RewardEvents[1].Pool);
     }
 
@@ -378,7 +380,20 @@ public class MdRulesRewardEngineTests
 
         Assert.Contains(run.Gifts.Items, g => g.Id == 9256);
         Assert.Equal(575 + 1000, run.Cost);
-        Assert.Equal("GetBattleRewardCase", Assert.Single(run.RewardEvents).Rt);
+        // Retail e==15 rre: the exclusive gift's confirmed entry, the battle reward case, and a
+        // ReviveAll entry (se 0, sh 0, pool [0]) the client renders the revive from.
+        Assert.Equal(new[] { "GetConfirmedEgogiftOnWinBattle", "GetBattleRewardCase", "ReviveAll" },
+            run.RewardEvents.Select(e => e.Rt).ToArray());
+        var confirmed = run.RewardEvents[0];
+        Assert.Equal((1L, 1L), (confirmed.Se, confirmed.Sh));
+        Assert.Equal(new List<long> { 9256 }, confirmed.Pool);
+        Assert.NotNull(confirmed.PoolV2);
+        Assert.NotNull(confirmed.PoolV3);
+        var revive = run.RewardEvents[2];
+        Assert.Equal((0L, 0L), (revive.Se, revive.Sh));
+        Assert.Equal(new List<long> { 0 }, revive.Pool);
+        Assert.NotNull(revive.PoolV2);
+        Assert.NotNull(revive.PoolV3);
     }
 
     private static List<Dungeonunitlist1> Roster(params (long pid, long ch, long cm)[] units) =>

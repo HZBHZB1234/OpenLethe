@@ -325,25 +325,32 @@ public static class RewardEngine
             {
                 var rewardEgos = rewards.Where(r => r.rewardType == "EGO_GIFT").Select(r => r.rewardId).ToList();
                 // Through GrantEgoGift, not a raw add: an owned gift (or fusion component) turns
-                // into its tier's Vestige instead of landing a second copy.
-                foreach (var id in rewardEgos) SharedRules.GrantEgoGift(run, id);
-                run.RewardEvents = rewardEgos.Select(id => new RewardEvent
+                // into its tier's Vestige instead of landing a second copy. The confirmed popup's
+                // pool is the id that actually landed (e.g. 9993 when 9993 came from Vestige
+                // conversion) - retail capture seq146 carries the post-transform id.
+                var confirmedRre = new List<RewardEvent>();
+                foreach (var id in rewardEgos)
                 {
-                    Rt = "GetConfirmedEgogiftOnWinBattle",
-                    Se = 1,
-                    Sh = 1,
-                    Pool = new() { id },
-                    PoolV2 = new(),
-                    PoolV3 = new(),
-                }).ToList();
+                    SharedRules.GrantEgoGift(run, id);
+                    confirmedRre.Add(new RewardEvent
+                    {
+                        Rt = "GetConfirmedEgogiftOnWinBattle",
+                        Se = 1,
+                        Sh = 1,
+                        Pool = new() { run.Gifts.Items[^1].Id },
+                        PoolV2 = new(),
+                        PoolV3 = new(),
+                    });
+                }
+                run.RewardEvents = confirmedRre;
             }
         }
 
-        // Hidden battle (e==15, an event revealed on entry by MapNodeRules.TryRevealHiddenBattle). From
-        // the Mirror Dungeon fork: the stage's own battle file names its exclusive E.G.O gift, which
-        // goes straight into egs (no confirm popup - the client refuses one for a gift the account
-        // already got); only the battle reward case is queued. Its cost is the common table's
-        // HIDDEN_BATTLE entry, paid with every other battle's below.
+        // Hidden battle (e==15, an event revealed on entry by MapNodeRules.TryRevealHiddenBattle).
+        // Retail capture (220/226 exits): the stage's exclusive E.G.O gift(s) go into egs as raw
+        // adds and each is announced by its own GetConfirmedEgogiftOnWinBattle, followed by the
+        // battle reward case and a ReviveAll entry (se 0, sh 0, pool [0]) - the party is revived
+        // here and the client renders the revive from that entry.
         if (matchingNode.E == OpenLethe.Server.MdMapGen.HiddenBattleNodeType
             && OpenLethe.Server.MdMapGen.IsHiddenBattle(matchingNode.Eid))
         {
@@ -356,7 +363,28 @@ public static class RewardEngine
             // comes back at 10000 with cm 0).
             SharedRules.ReviveAll(run);
 
-            run.RewardEvents = new() { BuildBattleRewardCase(cnf, EncounterCardBonus(run)) };
+            var rre = new List<RewardEvent>();
+            foreach (var id in hiddenGiftIds)
+                rre.Add(new RewardEvent
+                {
+                    Rt = "GetConfirmedEgogiftOnWinBattle",
+                    Se = 1,
+                    Sh = 1,
+                    Pool = new() { id },
+                    PoolV2 = new(),
+                    PoolV3 = new(),
+                });
+            rre.Add(BuildBattleRewardCase(cnf, EncounterCardBonus(run)));
+            rre.Add(new RewardEvent
+            {
+                Rt = "ReviveAll",
+                Se = 0,
+                Sh = 0,
+                Pool = new() { 0 },
+                PoolV2 = new(),
+                PoolV3 = new(),
+            });
+            run.RewardEvents = rre;
         }
 
         // Abno battle or hard battle: RewardEvents order (verified) [ GetEgogift, GetBattleRewardCase ].
