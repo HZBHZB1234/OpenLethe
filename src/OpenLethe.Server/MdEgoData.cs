@@ -33,6 +33,9 @@ public sealed class EgoGiftUpgradeCostTableFile
 public sealed class MdCommonStarlightInfo
 {
     public long detectThemeFloorDefaultPoint;
+    // Cost of re-rolling the floor-1 start-buff E.G.O gift popups (RefreshMirrorDungeonStartBuff
+    // EgoGiftByStarlight): 10 in the current season's starlightInfo.
+    public long startBuffEgoGiftRefreshDefaultPoint;
 }
 
 public sealed class UpgradeCostTableData
@@ -87,6 +90,11 @@ public static class MdEgoData
     // equal to the observed +20 bonus; only one capture record exercises this).
     public static long DetectThemeFloorDefaultPoint =>
         MdCommonSource.Current.View<EgoGiftUpgradeCostTableFile>().starlightInfo?.detectThemeFloorDefaultPoint ?? 0;
+
+    // RefreshMirrorDungeonStartBuffEgoGiftByStarlight's cost (10 in md8). Sourced from the same
+    // common-data starlightInfo as DetectThemeFloorDefaultPoint, so an upload can override it.
+    public static long StartBuffEgoGiftRefreshDefaultPoint =>
+        MdCommonSource.Current.View<EgoGiftUpgradeCostTableFile>().starlightInfo?.startBuffEgoGiftRefreshDefaultPoint ?? 0;
 
     // First-wins on duplicate id, preserving the old FirstOrDefault scan's answer.
     private static readonly Lazy<Dictionary<long, MdEgo>> ById = new(() =>

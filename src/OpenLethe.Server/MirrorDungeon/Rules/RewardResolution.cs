@@ -21,10 +21,15 @@ public static class RewardResolution
     // egs list off ToWire(run), same as before.
     // A popup with se > 1 (the start buffs' Perfected Possibility / floor gifts) takes up to se
     // distinct indices from one request; a battle's se == 1 popup keeps taking just the first.
-    public static List<EgoGift> AcquireReward(Run run, List<long> selectIndexList)
+    // isStartBufEgoGift picks the popup type (the request carries the client's claim target):
+    // true -> GetStartBuffEgogift (Perfected Possibility's keyword pick), false -> GetEgogift
+    // (Moon Star-shop floor gift / Chance Comet / abno-battle gift). Only the matching popup is
+    // consumed; a sibling popup of the other type stays queued for its own claim request.
+    public static List<EgoGift> AcquireReward(Run run, List<long> selectIndexList, bool isStartBufEgoGift = false)
     {
-        var ev = run.RewardEvents.FirstOrDefault(e => e.Rt == "GetEgogift")
-            ?? throw new KeyNotFoundException("no GetEgogift reward event queued");
+        var wantRt = isStartBufEgoGift ? "GetStartBuffEgogift" : "GetEgogift";
+        var ev = run.RewardEvents.FirstOrDefault(e => e.Rt == wantRt)
+            ?? throw new KeyNotFoundException($"no {wantRt} reward event queued");
         var indices = (selectIndexList.Count > 0 ? selectIndexList : new List<long> { 0 })
             .Distinct()
             .Take((int)Math.Max(1, ev.Se))

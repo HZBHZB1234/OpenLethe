@@ -350,6 +350,11 @@ public sealed class UpgradeEgoGiftMirrorDungeonParams
 public sealed class AcquireRewardEgoGiftsMirrorDungeonParams
 {
     public List<long> selectIndexList = new();
+    // Present on every retail request (1 normally; unread by the rules).
+    public long isOrigin;
+    // Which popup the client is claiming: true -> GetStartBuffEgogift (the start buffs' own
+    // Perfected Possibility keyword pick), false -> GetEgogift (floor gifts / abno battle gifts).
+    public bool isStartBufEgoGift;
 }
 
 public sealed class SelectFormationMirrorDungeonParams
@@ -446,6 +451,13 @@ public sealed class EnterMirrorDungeonResult
 }
 
 public sealed class ReEnterMirrorDungeonResult
+{
+    public MirrorOriginSaveInfo saveInfo = new();
+}
+
+// /api/RefreshMirrorDungeonStartBuffEgoGiftByStarlight: the client only reads saveInfo (the
+// re-rolled floor-1 GetStartBuffEgogift + GetEgogift popups and slinfo.segr).
+public sealed class RefreshMirrorDungeonStartBuffEgoGiftByStarlightResult
 {
     public MirrorOriginSaveInfo saveInfo = new();
 }

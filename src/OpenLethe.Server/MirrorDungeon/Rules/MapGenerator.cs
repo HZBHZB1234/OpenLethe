@@ -98,8 +98,12 @@ public static class MapGenerator
         SharedRules.ReviveAll(run);
 
         // Start buffs that fire on reaching a floor: Cumulating Starcloud's Cost interest on every
-        // move past floor 1, the gift popup of Moon Star-shop (floor 1) / Chance Comet (3/5/7).
+        // move past floor 1, Perfected Possibility's Vestiges + GetStartBuffEgogift popup on the
+        // floor-1 selection (the SelectThemeFloor response, not AcquireStart - retail's
+        // AcquireStart rre is always empty), and the floor gifts of Moon Star-shop (floor 1) /
+        // Chance Comet (3/5/7). Floor 1 order: [GetStartBuffEgogift, GetEgogift].
         if (floor > 0) StartBuffEffects.OnMoveToNextFloor(run);
+        if (floor == 0) StartBuffEffects.OnEnterFirstFloor(run);
         StartBuffEffects.OnEnterFloor(run, floor);
 
         // "New floor theme" selection: in the extreme boss act (selectedIdx==3) the theme is

@@ -372,11 +372,21 @@ public class MdRulesStartBuffTests
         var run = StartedRun(105, 109);
 
         StartRunRules.AcquireStartAndCreateThemePool(run, 0, new List<long> { 9001, 9009 }, false);
-        StartBuffEffects.OnEnterFloor(run, 0);
+        // Retail's AcquireStart response rre is always empty; the floor-1 gifts come with the
+        // SelectThemeFloor response.
+        Assert.Empty(run.RewardEvents);
+        Assert.DoesNotContain(run.Gifts.Items, g => g.Id >= 9991 && g.Id <= 9995);
+
+        MapGenerator.GenerateFloor(run, run.ThemePools.First(p => p.Idx == 0).Tfid, selectedIdx: 0);
 
         Assert.Equal(2, run.RewardEvents.Count);
+        Assert.Equal("GetStartBuffEgogift", run.RewardEvents[0].Rt);
+        Assert.Equal("GetEgogift", run.RewardEvents[1].Rt);
         Assert.All(run.RewardEvents[0].Pool, id => Assert.Equal(3, Tier(id)));
+        Assert.All(run.RewardEvents[0].Pool, id => Assert.Equal("Combustion", MdEgoData.GetById(id)!.keyword));
         Assert.All(run.RewardEvents[1].Pool, id => Assert.Equal(1, Tier(id)));
+        // Perfected Possibility's Vestiges land with the floor-1 selection too.
+        Assert.Equal(new long[] { 9991 }, run.Gifts.Items.Where(g => g.Id >= 9991 && g.Id <= 9995).Select(g => g.Id));
     }
 
     [Theory]
@@ -390,16 +400,24 @@ public class MdRulesStartBuffTests
         // Set 0 is the Combustion starting set.
         StartRunRules.AcquireStartAndCreateThemePool(run, 0, new List<long> { 9001, 9009 }, false);
 
+        // Neither the Vestiges nor the popup are queued at AcquireStart (retail rre is empty
+        // there); they arrive with the floor-1 SelectThemeFloor response.
+        Assert.Empty(run.RewardEvents);
+        Assert.DoesNotContain(run.Gifts.Items, g => g.Id >= 9991 && g.Id <= 9995);
+
+        MapGenerator.GenerateFloor(run, run.ThemePools.First(p => p.Idx == 0).Tfid, selectedIdx: 0);
+
         Assert.Equal("Combustion", run.StartKeyword);
         Assert.Equal(vestiges, run.Gifts.Items.Where(g => g.Id >= 9991 && g.Id <= 9995).Select(g => g.Id));
 
-        // One popup offering the Keyword's Tier 3 gifts, `picks` of which are taken.
+        // One GetStartBuffEgogift popup offering 3 Tier 3 keyword candidates, `picks` of which
+        // are taken (retail: se 1/2/3, sh 3, pool 3).
         var popup = Assert.Single(run.RewardEvents);
-        Assert.Equal("GetEgogift", popup.Rt);
+        Assert.Equal("GetStartBuffEgogift", popup.Rt);
         Assert.Equal(picks, popup.Se);
-        Assert.Equal(popup.Pool.Count, popup.Sh);
-        Assert.True(popup.Pool.Count >= picks);
-        Assert.Equal(popup.Pool.Count, popup.Pool.Distinct().Count());
+        Assert.Equal(3, popup.Sh);
+        Assert.Equal(3, popup.Pool.Count);
+        Assert.Equal(3, popup.Pool.Distinct().Count());
         Assert.All(popup.Pool, id =>
         {
             Assert.Equal(3, Tier(id));
@@ -407,9 +425,53 @@ public class MdRulesStartBuffTests
         });
 
         var wanted = Enumerable.Range(0, picks).Select(i => (long)i).ToList();
-        RewardResolution.AcquireReward(run, wanted);
+        RewardResolution.AcquireReward(run, wanted, isStartBufEgoGift: true);
         Assert.All(wanted, i => Assert.Contains(run.Gifts.Items, g => g.Id == popup.Pool[(int)i]));
         Assert.Empty(run.RewardEvents);
+    }
+
+    [Fact]
+    public void AcquireReward_IsStartBufEgoGiftConsumesOnlyThatPopup()
+    {
+        var run = new Run();
+        run.RewardEvents.Add(new RewardEvent { Rt = "GetStartBuffEgogift", Se = 1, Sh = 3, Pool = new() { 9056, 9130, 9073 } });
+        run.RewardEvents.Add(new RewardEvent { Rt = "GetEgogift", Se = 1, Sh = 1, Pool = new() { 9126 } });
+
+        var start = RewardResolution.AcquireReward(run, new List<long> { 2 }, isStartBufEgoGift: true);
+        Assert.Equal(9073, Assert.Single(start).Id);
+        Assert.Equal("GetEgogift", Assert.Single(run.RewardEvents).Rt);
+
+        var floor = RewardResolution.AcquireReward(run, new List<long> { 0 }, isStartBufEgoGift: false);
+        Assert.Equal(9126, Assert.Single(floor).Id);
+        Assert.Empty(run.RewardEvents);
+
+        Assert.Throws<KeyNotFoundException>(() =>
+            RewardResolution.AcquireReward(run, new List<long> { 0 }, isStartBufEgoGift: true));
+    }
+
+    [Fact]
+    public void RefreshStartBuffGift_RerollsFloorOnePopups_AndChargesSegr()
+    {
+        var run = StartedRun(305, 309);
+        StartRunRules.AcquireStartAndCreateThemePool(run, 0, new List<long> { 9001, 9009 }, false);
+        MapGenerator.GenerateFloor(run, run.ThemePools.First(p => p.Idx == 0).Tfid, selectedIdx: 0);
+
+        Assert.Equal(new[] { "GetStartBuffEgogift", "GetEgogift" }, run.RewardEvents.Select(e => e.Rt).ToArray());
+        Assert.Equal(new[] { 3, 3 }, run.RewardEvents.Select(e => e.Pool.Count).ToArray());
+
+        Assert.True(StartRunRules.RefreshStartBuffEgoGift(run));
+
+        Assert.Equal(new[] { "GetStartBuffEgogift", "GetEgogift" }, run.RewardEvents.Select(e => e.Rt).ToArray());
+        Assert.All(run.RewardEvents, e =>
+        {
+            Assert.Equal(3, e.Pool.Count);
+            Assert.Equal(3, e.Sh);
+            Assert.Equal(3, e.Se);
+        });
+        Assert.Equal(-10, run.Starlight.Segr);
+        // The already-granted Vestiges are not granted again by the refresh.
+        Assert.Equal(new long[] { 9991, 9992, 9993 },
+            run.Gifts.Items.Where(g => g.Id >= 9991 && g.Id <= 9995).Select(g => g.Id));
     }
 
     [Fact]

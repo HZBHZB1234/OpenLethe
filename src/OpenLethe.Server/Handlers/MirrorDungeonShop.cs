@@ -180,7 +180,7 @@ public static class MirrorDungeonShopEndpoints
             var run = WireMapper.ToDomain(loaded);
             try
             {
-                RewardResolution.AcquireReward(run, p.selectIndexList);
+                RewardResolution.AcquireReward(run, p.selectIndexList, p.isStartBufEgoGift);
             }
             catch (KeyNotFoundException)
             {

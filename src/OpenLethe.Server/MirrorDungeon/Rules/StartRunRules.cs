@@ -303,8 +303,20 @@ public static class StartRunRules
         var startLevelCap = run.LevelOffsets.Sbmlos + run.LevelOffsets.Egmlos;
         foreach (var u in run.Party) u.Mlos = startLevelCap;
 
-        // Perfected Possibility's "upon entry" Vestiges and Keyword pick popup - after startKeyword
-        // is set, which the picks draw from. (Moon Star-shop's floor-1 gifts come with floor 1.)
-        StartBuffEffects.OnEnterFirstFloor(run);
+        // Floor-1 start-buff gifts (Perfected Possibility's Vestiges + GetStartBuffEgogift popup)
+        // are NOT queued here: retail's AcquireStart response rre is always empty. They come with
+        // the floor-1 SelectThemeFloor response (MapGenerator.GenerateFloor, floor==0), right
+        // before Moon Star-shop's floor gift.
+    }
+
+    // /api/RefreshMirrorDungeonStartBuffEgoGiftByStarlight: re-rolls the floor-1 start-buff gift
+    // popups and charges starlightInfo.startBuffEgoGiftRefreshDefaultPoint (10) into
+    // slinfo.segr (retail: 0 -> -10; pslp/rsbp unchanged). Returns false (and charges nothing)
+    // when no floor-1 start-buff popup is queued.
+    public static bool RefreshStartBuffEgoGift(Run run)
+    {
+        if (!StartBuffEffects.RefreshFirstFloorPopups(run)) return false;
+        run.Starlight.Segr -= OpenLethe.Server.MdEgoData.StartBuffEgoGiftRefreshDefaultPoint;
+        return true;
     }
 }

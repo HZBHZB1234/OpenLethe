@@ -129,15 +129,27 @@ public static class StartBuffEffects
 
     // ---- gifts on entering floors ----
 
+    // The two reward-event kinds start buffs queue (retail rre rt values). Perfected Possibility's
+    // "choose 1/2/3 Tier 3 gifts of your keyword" is GetStartBuffEgogift, claimed with
+    // AcquireReward's isStartBufEgoGift=true; floor-entry gifts (Moon Star-shop, Chance Comet)
+    // keep GetEgogift.
+    public const string StartBuffGiftRt = "GetStartBuffEgogift";
+    public const string FloorGiftRt = "GetEgogift";
+
+    // Retail's Perfected Possibility popup offers exactly 3 candidates regardless of picks
+    // (captured: se 1/2/3, sh 3, pool 3, all of the selected keyword): a 3-item menu, not every
+    // Tier 3 gift of that keyword the run lacks.
+    public const int StartBuffGiftOffer = 3;
+
     // The buffs' floor gifts reach the player as a GetEgogift popup, the one the client shows with
     // gifts to click and take (AcquireReward grants what was picked, `se` of them): a gift granted
     // straight into egs shows up in the inventory with no popup at all.
-    private static void QueueGiftPopup(Run run, List<long> pool, long picks)
+    private static void QueueGiftPopup(Run run, List<long> pool, long picks, string rt = FloorGiftRt)
     {
         if (pool.Count == 0 || picks <= 0) return;
         run.RewardEvents.Add(new RewardEvent
         {
-            Rt = "GetEgogift",
+            Rt = rt,
             Se = Math.Min(picks, pool.Count),
             Sh = pool.Count,
             Pool = pool,
@@ -146,23 +158,43 @@ public static class StartBuffEffects
         });
     }
 
-    // "Upon entry", with the starting gifts (AcquireStart) - Perfected Possibility:
-    //   Dark Vestige / + Faint Vestige / + Twinkling Vestige, and
-    //   1/2/3 Tier 3 gift(s) of the selected Keyword "of your choice": ONE popup offering every
-    //   Tier 3 gift of that Keyword the run lacks, from which the player takes 1/2/3. Only when
-    //   fewer Tier 3 gifts are left than picks do lower-Tier ones fill the gap ("if no remaining
-    //   Gifts meet the conditions, a lower Tier one will appear instead").
+    // "Upon entry", with the floor-1 selection (SelectThemeFloor, not AcquireStart): Perfected
+    // Possibility's Dark Vestige / + Faint Vestige / + Twinkling Vestige and its Keyword pick
+    // popup. The popup offers 3 Tier 3 gifts of the selected Keyword the run lacks (lower Tiers
+    // only fill the gap when fewer Tier 3 candidates remain), from which the player takes 1/2/3
+    // (`se`); itself one GetStartBuffEgogift popup. Moon Star-shop's floor-1 GetEgogift is queued
+    // right after by OnEnterFloor(0), so the SelectThemeFloor rre order is
+    // [GetStartBuffEgogift, GetEgogift].
     public static void OnEnterFirstFloor(Run run)
     {
         foreach (var vestige in FloorOneVestiges(run))
             run.Gifts.Items.Add(new EgoGift { Id = vestige });
 
+        QueuePerfectedPossibility(run);
+    }
+
+    private static void QueuePerfectedPossibility(Run run)
+    {
         var picks = Sum(run, StartBuffEffect.ChosenTier3KeywordGifts);
-        if (picks > 0)
-        {
-            var offer = Math.Max((int)picks, KeywordCandidates(run, 3).Count);
-            QueueGiftPopup(run, KeywordGifts(run, 3, offer), picks);
-        }
+        if (picks <= 0) return;
+        QueueGiftPopup(run, KeywordGifts(run, 3, StartBuffGiftOffer), picks, StartBuffGiftRt);
+    }
+
+    // RefreshMirrorDungeonStartBuffEgoGiftByStarlight: re-rolls the floor-1 start-buff gift
+    // popups (Perfected Possibility's GetStartBuffEgogift and Moon Star-shop's GetEgogift) in
+    // place. Already-granted Vestiges stay; any other queued event is left alone. Returns true
+    // when a floor-1 start-buff popup was replaced (the caller then charges the refresh cost).
+    public static bool RefreshFirstFloorPopups(Run run)
+    {
+        if (run.ThemeFloors.Count != 1) return false;
+        var removed = run.RewardEvents.RemoveAll(e =>
+            e.Rt == StartBuffGiftRt
+            || (e.Rt == FloorGiftRt && e.Pool.Count > 0
+                && e.Se == e.Pool.Count && e.Sh == e.Pool.Count
+                && e.Pool.All(id => OpenLethe.Server.MdEgoData.DetermineEgoTier(id) == 1)));
+        QueuePerfectedPossibility(run);
+        OnEnterFloor(run, 0);
+        return removed > 0;
     }
 
     private static IEnumerable<long> FloorOneVestiges(Run run)

@@ -290,6 +290,29 @@ public static class MirrorDungeonEndpoints
             return Results.Json(global::ResponsePacket<MirrorDungeonCurrentInfoResult>.Ok(result, detectThemeFloorId), global::PacketJson.Options);
         });
 
+        // Start-buff gift refresh (RefreshMirrorDungeonStartBuffEgoGiftByStarlight): re-rolls the
+        // floor-1 Perfected Possibility / Moon Star-shop gift popups for 10 run starlight
+        // (slinfo.segr goes -10). The generated packet table has no type for this route; the
+        // client reads only the envelope and result.saveInfo.
+        app.MapPost("/api/RefreshMirrorDungeonStartBuffEgoGiftByStarlight", async (HttpContext ctx) =>
+        {
+            var account = await HandlerContext.ResolveAsync(ctx, SaveColumn.Md);
+            if (account is null) return Results.Unauthorized();
+            var loaded = OpenLethe.Server.AccountFields.Get<MirrorOriginSaveInfo>(account.MdSaveInfo);
+            if (loaded is null) return Results.StatusCode(500);
+            var p = await HandlerContext.ReadParamsAsync<object>(ctx);
+            if (p is null) return Results.BadRequest();
+
+            var run = WireMapper.ToDomain(loaded);
+            StartRunRules.RefreshStartBuffEgoGift(run);
+            var save = WireMapper.ToWire(run);
+
+            account.MdSaveInfo = OpenLethe.Server.AccountFields.Set(save);
+            await HandlerContext.SaveAsync(ctx);
+            var result = new RefreshMirrorDungeonStartBuffEgoGiftByStarlightResult { saveInfo = save };
+            return Results.Json(global::ResponsePacket<RefreshMirrorDungeonStartBuffEgoGiftByStarlightResult>.Ok(result, global::PacketRouting.PacketId), global::PacketJson.Options);
+        });
+
         return app;
     }
 }

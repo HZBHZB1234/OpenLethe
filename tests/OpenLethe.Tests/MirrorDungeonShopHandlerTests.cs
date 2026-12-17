@@ -5,6 +5,8 @@ using Microsoft.Extensions.DependencyInjection;
 using OpenLethe.Data;
 using OpenLethe.Server;
 using OpenLethe.Server.Auth;
+using OpenLethe.Server.MirrorDungeon.Mapping;
+using OpenLethe.Server.MirrorDungeon.Rules;
 using OpenLethe.Server.Wire;
 
 [Collection("db")]
@@ -228,6 +230,90 @@ public class MirrorDungeonShopHandlerTests(SqliteFixture db)
         Assert.Single(stored.currentInfo.egs);
         Assert.Equal(9001, stored.currentInfo.egs[0].id);
         Assert.Empty(stored.currentInfo.rre);
+    }
+
+    [SkippableFact]
+    public async Task AcquireRewardEgoGiftsMirrorDungeon_IsStartBufEgoGift_SelectsTheStartBuffPopup()
+    {
+        db.RequireDb();
+        await using var f = new DbWebAppFactory(db.DbPath);
+        var (jwt, name) = await NewAccount(f);
+        var client = f.CreateClient();
+        await client.PostAsJsonAsync("/api/EnterMirrorDungeon", Body(jwt, new { dungeonid = 4, idx = 0 }));
+        var save = AccountFields.Get<MirrorOriginSaveInfo>((await GetAccount(f, name)).MdSaveInfo)!;
+        save.currentInfo.rre = new()
+        {
+            new RemainRewardEvent { rt = "GetStartBuffEgogift", se = 1, sh = 3, pool = new() { 9056, 9130, 9073 }, pool_v2 = new(), pool_v3 = new() },
+            new RemainRewardEvent { rt = "GetEgogift", se = 1, sh = 1, pool = new() { 9126 }, pool_v2 = new(), pool_v3 = new() },
+        };
+        await SetSave(f, name, save);
+
+        // isStartBufEgoGift=true claims the GetStartBuffEgogift popup only, leaving the floor gift.
+        var resp = await client.PostAsJsonAsync("/api/AcquireRewardEgoGiftsMirrorDungeon",
+            Body(jwt, new { isOrigin = 1, selectIndexList = new[] { 2 }, isStartBufEgoGift = true }));
+        Assert.Equal(HttpStatusCode.OK, resp.StatusCode);
+        using (var doc = JsonDocument.Parse(await resp.Content.ReadAsStringAsync()))
+        {
+            var result = doc.RootElement.GetProperty("result");
+            Assert.Equal(9073, result.GetProperty("egoGifts")[0].GetProperty("id").GetInt64());
+            var remain = result.GetProperty("remainRewardEvent");
+            Assert.Equal(1, remain.GetArrayLength());
+            Assert.Equal("GetEgogift", remain[0].GetProperty("rt").GetString());
+        }
+
+        // The next request with isStartBufEgoGift=false consumes the GetEgogift popup.
+        var resp2 = await client.PostAsJsonAsync("/api/AcquireRewardEgoGiftsMirrorDungeon",
+            Body(jwt, new { isOrigin = 1, selectIndexList = new[] { 0 }, isStartBufEgoGift = false }));
+        Assert.Equal(HttpStatusCode.OK, resp2.StatusCode);
+        using (var doc = JsonDocument.Parse(await resp2.Content.ReadAsStringAsync()))
+        {
+            var result = doc.RootElement.GetProperty("result");
+            Assert.Contains(result.GetProperty("egoGifts").EnumerateArray(), g => g.GetProperty("id").GetInt64() == 9126);
+            Assert.Equal(0, result.GetProperty("remainRewardEvent").GetArrayLength());
+        }
+
+        var stored = AccountFields.Get<MirrorOriginSaveInfo>((await GetAccount(f, name)).MdSaveInfo)!;
+        Assert.Empty(stored.currentInfo.rre);
+        Assert.Equal(new long[] { 9073, 9126 }, stored.currentInfo.egs.Select(g => g.id).ToArray());
+    }
+
+    [SkippableFact]
+    public async Task RefreshMirrorDungeonStartBuffEgoGiftByStarlight_RerollsFloorOnePopupsAndChargesSegr()
+    {
+        db.RequireDb();
+        await using var f = new DbWebAppFactory(db.DbPath);
+        var (jwt, name) = await NewAccount(f);
+        var client = f.CreateClient();
+        await client.PostAsJsonAsync("/api/EnterMirrorDungeon", Body(jwt, new { dungeonid = 4, idx = 0 }));
+
+        // Floor-1 state with Moon Star-shop+ and Perfected Possibility++ enabled.
+        var run = StartRunRules.NewRun(StartRunRules.CurrentDungeonId, 0);
+        run.StartBuffIds = new List<long> { 305, 309 };
+        run.StartBuffsChosen = true;
+        StartRunRules.AcquireStartAndCreateThemePool(run, 0, new List<long> { 9001, 9009 }, false);
+        MapGenerator.GenerateFloor(run, run.ThemePools.First(p => p.Idx == 0).Tfid, selectedIdx: 0);
+        run.Starlight.Segr = 0;
+        await SetSave(f, name, WireMapper.ToWire(run));
+
+        var resp = await client.PostAsJsonAsync("/api/RefreshMirrorDungeonStartBuffEgoGiftByStarlight", Body(jwt, new { }));
+        Assert.Equal(HttpStatusCode.OK, resp.StatusCode);
+        using var doc = JsonDocument.Parse(await resp.Content.ReadAsStringAsync());
+        var result = doc.RootElement.GetProperty("result");
+        var save = result.GetProperty("saveInfo");
+        var rre = save.GetProperty("currentInfo").GetProperty("rre");
+        Assert.Equal(2, rre.GetArrayLength());
+        Assert.Equal("GetStartBuffEgogift", rre[0].GetProperty("rt").GetString());
+        Assert.Equal("GetEgogift", rre[1].GetProperty("rt").GetString());
+        Assert.Equal(3, rre[0].GetProperty("se").GetInt64());
+        Assert.Equal(3, rre[0].GetProperty("sh").GetInt64());
+        Assert.Equal(3, rre[0].GetProperty("pool").GetArrayLength());
+        Assert.Equal(3, rre[1].GetProperty("pool").GetArrayLength());
+        // The refresh cost (starlightInfo.startBuffEgoGiftRefreshDefaultPoint = 10) is booked in segr.
+        Assert.Equal(-10, save.GetProperty("currentInfo").GetProperty("slinfo").GetProperty("segr").GetInt64());
+
+        var stored = AccountFields.Get<MirrorOriginSaveInfo>((await GetAccount(f, name)).MdSaveInfo)!;
+        Assert.Equal(-10, stored.currentInfo.slinfo.segr);
+        Assert.Equal(2, stored.currentInfo.rre.Count);
     }
 
     [SkippableFact]
