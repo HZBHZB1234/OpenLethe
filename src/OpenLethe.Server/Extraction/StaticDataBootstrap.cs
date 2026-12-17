@@ -21,6 +21,12 @@ public static class StaticDataBootstrap
 {
     private const string MarkerName = ".static-data.json";
 
+    // Bump when the extraction layout changes so every install re-extracts once. "folders":
+    // catalog-named table folders (StaticData/static-data/<table>/<file>.json), the upstream
+    // layout; older markers lack the field and hold the flat root files, which the extraction
+    // then removes as stale.
+    private const string CurrentLayout = "folders";
+
     public static void EnsureAvailable(LocalPaths paths, IStaticDataExtractor extractor, ILogger logger)
     {
         StaticData.Initialize(paths.StaticDataDir);
@@ -62,6 +68,7 @@ public static class StaticDataBootstrap
         var cacheProbe = CacheProbe();
         var needsExtract = force
                            || marker is null
+                           || marker.Layout != CurrentLayout
                            || marker.GameStamp != gameStamp
                            || (cacheProbe is not null && marker.CacheProbe != cacheProbe);
         var info = StaticDataExtractInfo.None;
@@ -111,7 +118,7 @@ public static class StaticDataBootstrap
                         "cache for changes.");
                 }
 
-                WriteMarker(markerPath, new Marker(gameStamp, cacheProbe, info.BundlePath, Stamp(info.BundlePath)));
+                WriteMarker(markerPath, new Marker(gameStamp, cacheProbe, info.BundlePath, Stamp(info.BundlePath), CurrentLayout));
             }
             else
             {
@@ -154,19 +161,20 @@ public static class StaticDataBootstrap
         var target = Path.Combine(paths.StaticDataDir, "StaticData", "static-data");
         Directory.CreateDirectory(target);
 
+        // Relative path ("<table>/<file>.json", or the leaf for a top-level table) identifies a
+        // table: two folders can hold the same file name (mission / event-mission), so a bare
+        // file name is not unique.
         var existing = new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase);
         foreach (var file in Directory.EnumerateFiles(target, "*.json", SearchOption.AllDirectories))
-            existing[Path.GetFileNameWithoutExtension(file)] = file;
-        foreach (var file in Directory.EnumerateFiles(paths.StaticDataDir, "*.json", SearchOption.TopDirectoryOnly))
-            existing.TryAdd(Path.GetFileNameWithoutExtension(file), file);
+            existing[Path.GetRelativePath(target, file).Replace('\\', '/')] = file;
 
         var copied = 0;
         foreach (var file in Directory.EnumerateFiles(source, "*.json", SearchOption.AllDirectories))
         {
-            var name = Path.GetFileNameWithoutExtension(file);
+            var relative = Path.GetRelativePath(source, file).Replace('\\', '/');
             var sourceInfo = new FileInfo(file);
 
-            if (existing.TryGetValue(name, out var current))
+            if (existing.TryGetValue(relative, out var current))
             {
                 // The bundle stays authoritative. Without a known bundle timestamp we never
                 // overwrite: guessing would let the (older) install tree downgrade the tables
@@ -178,17 +186,18 @@ public static class StaticDataBootstrap
                 {
                     File.Copy(file, current, overwrite: true);
                     copied++;
-                    logger.LogInformation("Table replaced from the game installation: {Name}", name);
+                    logger.LogInformation("Table replaced from the game installation: {Name}", relative);
                 }
 
                 continue;
             }
 
-            var destination = Path.Combine(target, Path.GetRelativePath(source, file));
+            var destination = Path.Combine(target, relative.Replace('/', Path.DirectorySeparatorChar));
             Directory.CreateDirectory(Path.GetDirectoryName(destination)!);
             File.Copy(file, destination, overwrite: false);
-            existing[name] = destination;
+            existing[relative] = destination;
             copied++;
+            logger.LogInformation("Table copied from the game installation: {Name}", relative);
         }
 
         return copied;
@@ -338,7 +347,7 @@ public static class StaticDataBootstrap
         }
     }
 
-    private sealed record Marker(string GameStamp, string? CacheProbe, string? BundlePath, string? BundleStamp);
+    private sealed record Marker(string GameStamp, string? CacheProbe, string? BundlePath, string? BundleStamp, string? Layout = null);
 
     private static void Explain(ILogger logger, LocalPaths paths)
     {
