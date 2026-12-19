@@ -23,9 +23,9 @@ public sealed class AccountStore(AppDbContext ctx)
     public Task<Account?> GetLocalAsync(CancellationToken ct = default) =>
         ctx.Accounts.OrderBy(a => a.CreatedAt).ThenBy(a => a.Id).FirstOrDefaultAsync(ct);
 
-    /// Returns the local account, creating it under `username` on first run. An account
-    /// renamed from /admin keeps its row: only a database with no account at all gets a
-    /// new one, so the name is presentation, not identity.
+    /// Returns the local account, creating it under `username` on first run. An account renamed
+    /// by the save editor keeps its row: only a database with no account at all gets a new one,
+    /// so the name is presentation, not identity.
     public async Task<Account?> GetOrCreateLocalAsync(string username, CancellationToken ct = default) =>
         await GetLocalAsync(ct) ?? await GetOrCreateByUsernameAsync(username, ct) ?? await GetLocalAsync(ct);
 

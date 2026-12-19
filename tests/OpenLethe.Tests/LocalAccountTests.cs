@@ -25,8 +25,8 @@ public class LocalAccountTests(SqliteFixture db)
         Assert.Equal(1, await check.Accounts.CountAsync());
     }
 
-    // A rename from /admin must not orphan the row: every handler resolves "the account", and
-    // only a database with no account at all creates a new one.
+    // A rename from the save editor must not orphan the row: every handler resolves "the
+    // account", and only a database with no account at all creates a new one.
     [SkippableFact]
     public async Task GetOrCreateLocal_KeepsTheAccountAfterARename()
     {

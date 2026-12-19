@@ -3,7 +3,6 @@ using Microsoft.EntityFrameworkCore;
 using OpenLethe.Data;
 using OpenLethe.Plugins;
 using OpenLethe.Server;
-using OpenLethe.Server.Admin;
 using OpenLethe.Server.Auth;
 using OpenLethe.Server.Defaults;
 using OpenLethe.Server.Extraction;
@@ -180,10 +179,10 @@ StaticDataBootstrap.EnsureAvailable(
 // Must precede routing: collapses "//api//Foo" so it matches "/api/Foo".
 app.UsePathSanitizer();
 
-// Loopback-only guard on the account editor. It is a plain path + connection check, so it can run
+// Loopback-only guard on the save editor. It is a plain path + connection check, so it can run
 // before routing - and it must, because the dashboard's static assets are served ahead of endpoint
 // selection (see below) and AllowNonLoopback must not be able to fetch them.
-app.UseLocalAdminOnly();
+app.UseLocalDashboardOnly();
 
 // The save-editor front end (wwwroot/dashboard). Ahead of UseRouting on purpose: once routing has
 // picked the /dashboard/{*rest} fallback endpoint, the static-file middleware declines to serve
@@ -217,7 +216,6 @@ app.MapGet("/health", () => "ok");
 app.MapModFiles();   // /Lethe.dll etc - LetheLauncher fetches these before launch
 app.MapAssetProxy(); // /portablelethe/aa/* - the game's Addressables traffic, kept off the network
 app.MapAuth();
-app.MapAdmin();
 app.MapLocale();
 app.MapDashboard();
 app.MapDashboardFrontend(); // GET /dashboard + SPA fallback; the JSON routes above stay POST-only

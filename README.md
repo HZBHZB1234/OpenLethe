@@ -91,9 +91,10 @@ loopback-only:
 | `GET /auth/login?session_id=…` | Parks + returns a token (JSON; HTML for `&launcher=true`) |
 | `POST /auth/login`, `POST /auth/login/submit`, `POST /auth/token/submit` | Acknowledge and/or return a token |
 | `POST /auth/token/poll` | Returns the token for the session (always succeeds) |
-| `GET /admin` | HTML panel: name, level, EXP, stamina, currency/cosmetic items, bulk actions |
-| `GET|POST /admin/account.json` | Same account as JSON |
-| `POST /dashboard/*` | Upstream JSON API, token now optional |
+| `POST /dashboard/account` | Account + inventory as JSON: name, level, EXP, stamina, item rows with lock flags |
+| `POST /dashboard/account/update` | Writes those fields (whole-list replace) |
+| `POST /dashboard/actions/max-level`, `POST /dashboard/actions/unlock-all` | Bulk actions |
+| `POST /dashboard/*` | Upstream save-editor JSON API, token now optional |
 
 ## DLL plugins (BepInEx-style: drop a dll)
 

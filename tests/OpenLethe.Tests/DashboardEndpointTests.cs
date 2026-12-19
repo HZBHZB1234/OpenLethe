@@ -273,6 +273,27 @@ public class DashboardEndpointTests(SqliteFixture db)
         });
     }
 
+    [SkippableFact]
+    public async Task EgosLocalize_ReportsPerEgoMaxSyncLevelFromStaticData()
+    {
+        db.RequireDb();
+        await using var c = await NewClientAsync(db);
+
+        var resp = await c.Http.PostAsJsonAsync("/dashboard/egos/localize", new { token = c.Jwt });
+        Assert.Equal(HttpStatusCode.OK, resp.StatusCode);
+        var caps = JsonDocument.Parse(await resp.Content.ReadAsStringAsync()).RootElement
+            .EnumerateArray()
+            .ToDictionary(
+                row => row.GetProperty("id").GetInt64(),
+                row => row.GetProperty("max_gacksung").GetInt32());
+
+        // A few early E.G.O rows carry maxEgoSyncLevel: 5 in the static ego table; the rest use
+        // common-data's commonMaxEgoSyncLevel (4).
+        Assert.Equal(5, caps[20102]); // Yi Sang - 4th Match Flame
+        Assert.Equal(4, caps[20101]); // Yi Sang - base E.G.O
+        Assert.All(caps.Values, cap => Assert.InRange(cap, 4, 5));
+    }
+
     // A translation pack routinely lags a banner behind, and the panel used to print the newest
     // identities as bare ids. The merged table takes them from the official English one.
     [SkippableFact]

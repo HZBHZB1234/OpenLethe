@@ -57,8 +57,8 @@ internal static class AccountDefaults
 
     /// The account's UserInfo, or the seeded one while the column is still empty (a fresh account
     /// before the first login). Same lazy-fill story as DeriveEgos: the raw column is empty until
-    /// the game writes it, and every reader must show the same numbers - the /admin panel and the
-    /// /dashboard editor disagreeing about the account level is a support ticket, not a feature.
+    /// the game writes it, and every reader must show the same numbers - the dashboard's account
+    /// page and the save page disagreeing about the account level is a support ticket, not a feature.
     internal static UserInfo DeriveUserInfo(Account account) =>
         AccountFields.Get<UserInfo>(account.UserInfo) ?? DefaultUserInfo();
 }

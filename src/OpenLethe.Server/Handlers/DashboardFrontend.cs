@@ -64,6 +64,26 @@ public static class DashboardFrontend
         });
     }
 
+    /// Refuses /dashboard from a non-loopback address. Everything is loopback by default (the
+    /// listener is; see Program's bind guard), but AllowNonLoopback=true exists, and the save
+    /// editor must not become reachable just because the game port is.
+    /// A null RemoteIpAddress is the in-process test server; treat it as local.
+    public static IApplicationBuilder UseLocalDashboardOnly(this IApplicationBuilder app) =>
+        app.Use(async (ctx, next) =>
+        {
+            if (ctx.Request.Path.StartsWithSegments("/dashboard", StringComparison.OrdinalIgnoreCase)
+                && !IsLoopback(ctx.Connection.RemoteIpAddress))
+            {
+                ctx.Response.StatusCode = StatusCodes.Status403Forbidden;
+                await ctx.Response.WriteAsync("The save editor is loopback-only.");
+                return;
+            }
+            await next(ctx);
+        });
+
+    private static bool IsLoopback(System.Net.IPAddress? address) =>
+        address is null || System.Net.IPAddress.IsLoopback(address);
+
     private static IResult Index(HttpContext ctx)
     {
         var env = ctx.RequestServices.GetRequiredService<IWebHostEnvironment>();
@@ -73,7 +93,7 @@ public static class DashboardFrontend
         {
             return Results.Text(
                 "The dashboard front end is missing from this build: wwwroot/dashboard/index.html " +
-                "was not published. The plain HTML editor is still available at /admin.",
+                "was not published.",
                 "text/plain; charset=utf-8",
                 statusCode: StatusCodes.Status503ServiceUnavailable);
         }

@@ -15,7 +15,7 @@ namespace OpenLethe.Server.Handlers;
 /// (no userAuth envelope). The token is OPTIONAL here: there is one local account and no
 /// authentication (see LocalUser). A token naming an account still selects it, so tests
 /// and any multi-account leftovers keep working; otherwise the local account is used.
-public static class DashboardEndpoints
+public static partial class DashboardEndpoints
 {
     public static IEndpointRouteBuilder MapDashboard(this IEndpointRouteBuilder app)
     {
@@ -199,6 +199,7 @@ public static class DashboardEndpoints
             var names = DashboardText.EgosMerged(paths, source)
                 .GroupBy(ego => ego.id)
                 .ToDictionary(group => group.Key, group => group.Last().name);
+            var (defaultEgoSync, egoSyncCaps) = EgoSyncCaps();
 
             // One row per E.G.O the account owns, not per table entry: the editor joins this by id,
             // and an id no table names still needs its sinner or its card cannot be grouped at all.
@@ -215,6 +216,7 @@ public static class DashboardEndpoints
                         name = names.GetValueOrDefault(id, ""),
                         sinner_id = sinnerId,
                         sinner = SinnerName(sinnerNames, sinnerId),
+                        max_gacksung = egoSyncCaps.GetValueOrDefault(id, defaultEgoSync),
                     };
                 })
                 .ToList();
@@ -267,6 +269,8 @@ public static class DashboardEndpoints
 
             return Results.Content(ServerInfosJson(clientVersion), "application/json");
         });
+
+        MapAccount(app);
 
         return app;
     }
@@ -334,7 +338,8 @@ public static class DashboardEndpoints
             var local = ctx.RequestServices.GetRequiredService<LocalUser>();
 
             Account? account = null;
-            if (body.Value.TryGetProperty("token", out var t) && t.ValueKind == JsonValueKind.String
+            if (body.Value.ValueKind == JsonValueKind.Object
+                && body.Value.TryGetProperty("token", out var t) && t.ValueKind == JsonValueKind.String
                 && JwtService.TryReadSubjectUnverified(t.GetString()!, out var sub))
             {
                 account = await store.FindByUsernameAsync(sub);
@@ -501,6 +506,43 @@ public static class DashboardEndpoints
         public bool custom;
     }
 
+    /// Per-E.G.O threadspin caps from the local static tables. `ego` rows may override the
+    /// default with `maxEgoSyncLevel` (5 on a few E.G.O); otherwise common-data's
+    /// `egoLevelTable.commonMaxEgoSyncLevel` applies (4 in the current game data). Missing
+    /// tables fall back to 4 so the editor still works without static data.
+    private static (int Default, Dictionary<long, int> Caps) EgoSyncCaps()
+    {
+        var common = StaticData.GetUnlisted<CommonDataRow>("common-data")
+            .Select(row => row.egoLevelTable?.commonMaxEgoSyncLevel ?? 0)
+            .Where(level => level > 0)
+            .ToList();
+        var fallback = common.Count > 0 ? common.Max() : 4;
+
+        var caps = new Dictionary<long, int>();
+        foreach (var row in StaticData.GetList<EgoStaticRow>("ego"))
+        {
+            if (row.id <= 0) continue;
+            caps[row.id] = row.maxEgoSyncLevel > 0 ? row.maxEgoSyncLevel : fallback;
+        }
+        return (fallback, caps);
+    }
+
+    private sealed class EgoStaticRow
+    {
+        public long id { get; set; }
+        public int maxEgoSyncLevel { get; set; }
+    }
+
+    private sealed class CommonDataRow
+    {
+        public EgoLevelTable? egoLevelTable { get; set; }
+    }
+
+    private sealed class EgoLevelTable
+    {
+        public int commonMaxEgoSyncLevel { get; set; }
+    }
+
     /// Fork-only: the E.G.O tables only carry id/name/desc, so `sinner` is filled from the same
     /// language's identity table on the way out instead of being parsed out of the description.
     private sealed class EgoLocalizeFormat
@@ -509,6 +551,8 @@ public static class DashboardEndpoints
         public string name = "";
         public long sinner_id;
         public string sinner = "";
+        /// <summary>The highest sync level the static data allows this E.G.O (4 or 5).</summary>
+        public int max_gacksung;
     }
 }
 

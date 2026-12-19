@@ -1,5 +1,5 @@
-/* OpenLethe save editor - a zero-dependency single-page app over the server's /dashboard and
- * /admin JSON APIs.
+/* OpenLethe save editor - a zero-dependency single-page app over the server's /dashboard
+ * JSON APIs.
  *
  * Why hand-written instead of a framework: the whole thing ships inside the server package and
  * has to work on a machine that may never see the internet. Every behaviour below maps 1:1 to
@@ -40,8 +40,8 @@ const STRINGS = {
 
     'identities.title': '人格',
     'identities.desc': '设置每个人格的等级与同步阶段，然后保存。',
-    'identities.setAll': '批量设为等级',
-    'identities.apply': '应用',
+    'identities.setAll': '批量设置',
+    'identities.sync': '同步等级 (0–4)',
     'identities.customOnly': '只看自定义人格',
     'identities.hint': '改完要进游戏？打开设置，随便输入一个兑换码即可刷新等级。',
     'identities.fail': '读取人格失败。',
@@ -49,8 +49,17 @@ const STRINGS = {
 
     'egos.title': 'E.G.O',
     'egos.desc': '设置每个 E.G.O 的同步阶段，然后保存。',
-    'egos.hint': '按罪人分组；同步 4 为满。',
+    'egos.setAllSync': '批量设为同步等级',
+    'egos.sync': '同步等级 (0–5)',
+    'egos.hint': '按罪人分组；多数同步上限为 4，部分 E.G.O 可到 5。',
     'egos.fail': '读取 E.G.O 失败。',
+
+    'batch.apply': '应用',
+    'batch.filtered': '当前筛选',
+    'batch.applied': '已暂存 {n} 项改动，记得点「保存改动」。',
+    'batch.empty': '当前筛选没有可应用的条目。',
+    'batch.blank': '留空不改',
+    'batch.badNumber': '请输入有效数字。',
 
     'sinner': '罪人',
     'all': '全部',
@@ -118,7 +127,6 @@ const STRINGS = {
     'confirmMaxLevel': '把所有账号等级与人格等级拉到上限？',
     'confirmUnlockAll': '解锁全部 E.G.O 与人格（同步 4）？',
     'itemsHint': '按名称选择物品；只有游戏里没有文本的条目才需要用自定义 ID。ID 为 0 的行会被忽略。勾选「锁定」的行会在服务端每次启动时恢复为这里填的数量；未勾选的行完全以保存的值为准。',
-    'adminFallback': '纯 HTML 兜底页：',
     'fatal': '出错了。',
   },
   en: {
@@ -145,8 +153,8 @@ const STRINGS = {
 
     'identities.title': 'Identities',
     'identities.desc': 'Set the level and uptie for each identity, then save.',
-    'identities.setAll': 'Set all to level',
-    'identities.apply': 'Apply',
+    'identities.setAll': 'Batch edit',
+    'identities.sync': 'Uptie (0–4)',
     'identities.customOnly': 'Custom identities only',
     'identities.hint': 'In game? Open settings and enter any coupon code to refresh your levels.',
     'identities.fail': 'Failed to load your identities.',
@@ -154,8 +162,17 @@ const STRINGS = {
 
     'egos.title': 'E.G.O',
     'egos.desc': 'Set the uptie for each E.G.O, then save.',
-    'egos.hint': 'Grouped by sinner; uptie 4 is the maximum.',
+    'egos.setAllSync': 'Set all to threadspin',
+    'egos.sync': 'Threadspin (0–5)',
+    'egos.hint': 'Grouped by sinner; most cap at 4, a few E.G.O go up to 5.',
     'egos.fail': 'Failed to load E.G.O.',
+
+    'batch.apply': 'Apply',
+    'batch.filtered': 'Current filter',
+    'batch.applied': 'Staged {n} changes — remember to save.',
+    'batch.empty': 'Nothing matches the current filter.',
+    'batch.blank': 'Leave blank to keep',
+    'batch.badNumber': 'Enter a valid number.',
 
     'sinner': 'Sinner',
     'all': 'All',
@@ -223,7 +240,6 @@ const STRINGS = {
     'confirmMaxLevel': 'Push account and identity levels to the cap?',
     'confirmUnlockAll': 'Unlock every E.G.O and identity at uptie 4?',
     'itemsHint': 'Choose items by name; only entries the game itself has no text for need a custom id. Rows left at 0 are ignored. A locked row is restored to the amount shown here every time the server starts; an unlocked row keeps whatever is saved.',
-    'adminFallback': 'Plain HTML fallback: ',
     'fatal': 'Something went wrong.',
   },
 };
@@ -480,6 +496,77 @@ function numberInput({ value, onInput, label, narrow }) {
     : input;
 }
 
+// --- batch controls -----------------------------------------------------------
+
+/// Identity uptie is capped at 4 by the personality rank table. E.G.O threadspin is per-E.G.O:
+/// most cap at 4, but a few rows in the static `ego` table carry `maxEgoSyncLevel: 5`. The batch
+/// box accepts 0–4 for identities and 0–5 for E.G.O; the E.G.O handler clamps each row against
+/// its own `max_gacksung` (exposed by /dashboard/egos/localize).
+const SYNC_MAX = 4;
+const EGO_SYNC_MAX = 5;
+const clampSync = (value, max = SYNC_MAX) => {
+  const n = Math.trunc(Number(value));
+  return Number.isFinite(n) ? Math.max(0, Math.min(max, n)) : max;
+};
+
+/**
+ * One batch toolbar: inputs for the fields the user may change, one Apply button.
+ *
+ * Inputs start empty and empty means "leave this field alone"; only fields that carry a number
+ * are handed to onApply. The scope is always the current filter. setCount refreshes the count
+ * shown in the heading and disables Apply when the filter is empty or every field is blank.
+ */
+function batchBar({ title, fields, onApply }) {
+  const inputs = fields.map((field) => ({
+    ...field,
+    node: h('input', {
+      class: 'input narrow',
+      type: 'number',
+      inputmode: 'numeric',
+      placeholder: t('batch.blank'),
+      'aria-label': field.label,
+      oninput: refresh,
+    }),
+  }));
+  const apply = h('button', { class: 'btn btn-ghost', type: 'button' }, t('batch.apply'));
+  const countNode = h('span', { class: 'count batch-count' });
+  let count = 0;
+
+  function read() {
+    const values = {};
+    for (const input of inputs) {
+      const raw = input.node.value.trim();
+      if (raw !== '') values[input.key] = Number(raw);
+    }
+    return values;
+  }
+
+  function refresh() {
+    apply.disabled = count === 0 || Object.keys(read()).length === 0;
+  }
+
+  apply.addEventListener('click', () => {
+    const values = read();
+    if (count === 0 || Object.keys(values).length === 0) return;
+    onApply(values);
+  });
+
+  const node = h('div', { class: 'field batch-field' },
+    h('span', { class: 'field-label' }, title, countNode),
+    h('div', { class: 'btn-row' }, ...inputs.map((input) => h('label', { class: 'field' },
+      h('span', { class: 'field-label' }, input.label),
+      input.node)), apply));
+
+  return {
+    node,
+    setCount(n) {
+      count = n;
+      countNode.textContent = `${t('batch.filtered')} (${n})`;
+      refresh();
+    },
+  };
+}
+
 function textInput({ value, name, type = 'text', onInput }) {
   return h('input', {
     class: 'input',
@@ -635,21 +722,41 @@ async function pageIdentities() {
     return node;
   };
 
-  const setAll = numberInput({ value: 55, onInput: (v) => { setAllLevel = v; } });
-  let setAllLevel = 55;
+  const batch = batchBar({
+    title: t('identities.setAll'),
+    fields: [
+      { key: 'level', label: t('level') },
+      { key: 'gacksung', label: t('identities.sync') },
+    ],
+    onApply: applyBatch,
+  });
+
+  /// Batch edits stay local until Save: the update route takes the whole list and merges by id.
+  /// Blank fields arrive absent; only the ones filled in are written to the current filter.
+  function applyBatch(values) {
+    if (!Object.values(values).every(Number.isFinite)) {
+      setStatus('err', t('batch.badNumber'));
+      return;
+    }
+    const targets = visible();
+    if (targets.length === 0) {
+      setStatus('err', t('batch.empty'));
+      return;
+    }
+    const patch = {};
+    if ('level' in values) patch.level = Math.trunc(values.level);
+    if ('gacksung' in values) patch.gacksung = clampSync(values.gacksung);
+    const ids = new Set(targets.map((row) => row.personality_id));
+    rows = rows.map((row) => (ids.has(row.personality_id) ? { ...row, ...patch } : row));
+    setStatus('ok', t('batch.applied').replace('{n}', String(targets.length)));
+    paint();
+  }
 
   mount(
     hero({ title: t('identities.title'), desc: t('identities.desc'), action: saveButton }),
     h('div', { class: 'page' },
       h('div', { class: 'toolbar' },
-        h('div', { class: 'field' },
-          h('span', { class: 'field-label' }, t('identities.setAll')),
-          h('div', { class: 'btn-row' },
-            setAll,
-            h('button', {
-              class: 'btn btn-ghost', type: 'button',
-              onclick: () => { rows = rows.map((r) => ({ ...r, level: setAllLevel })); paint(); },
-            }, t('identities.apply')))),
+        batch.node,
         h('label', { class: 'check' },
           h('input', {
             type: 'checkbox',
@@ -691,6 +798,7 @@ async function pageIdentities() {
     });
 
     const shown = visible();
+    batch.setCount(shown.length);
     countNode.textContent = `${shown.length} / ${rows.length}`;
     listHost.replaceChildren(...shown.map(tile));
     if (shown.length === 0) {
@@ -800,10 +908,42 @@ async function pageEgos() {
     return node;
   };
 
+  const batch = batchBar({
+    title: t('egos.setAllSync'),
+    fields: [{ key: 'gacksung', label: t('egos.sync') }],
+    onApply: applyBatch,
+  });
+
+  /// Batch edits stay local until Save. The written value is capped per E.G.O: `max_gacksung`
+  /// comes from the static table (5 for a handful of E.G.O, 4 for the rest), so entering 5 can
+  /// never push a 4-cap E.G.O past its own limit.
+  function applyBatch(values) {
+    const wanted = values.gacksung;
+    if (!Number.isFinite(wanted)) {
+      toast(t('batch.badNumber'), 'err');
+      return;
+    }
+    const targets = visible();
+    if (targets.length === 0) {
+      toast(t('batch.empty'), 'err');
+      return;
+    }
+    const value = clampSync(wanted, EGO_SYNC_MAX);
+    const ids = new Set(targets.map((row) => row.ego_id));
+    rows = rows.map((row) => {
+      if (!ids.has(row.ego_id)) return row;
+      const max = Number.isFinite(row.max_gacksung) ? row.max_gacksung : SYNC_MAX;
+      return { ...row, gacksung: Math.min(value, max) };
+    });
+    toast(t('batch.applied').replace('{n}', String(targets.length)), 'ok');
+    paint();
+  }
+
   mount(
     hero({ title: t('egos.title'), desc: t('egos.desc'), action: saveButton }),
     h('div', { class: 'page' },
       h('div', { class: 'toolbar' },
+        batch.node,
         h('div', { class: 'field search-field' },
           h('span', { class: 'field-label' }, t('search')),
           h('div', { class: 'search-row' },
@@ -814,7 +954,8 @@ async function pageEgos() {
       h('div', { class: 'split' }, navHost, listHost)));
 
   /// The update response is the stored column - ids and uptie only. Re-join the names onto it,
-  /// otherwise every card turns into "#20101" the moment the user saves.
+  /// otherwise every card turns into "#20101" the moment the user saves. `max_gacksung` follows
+  /// the same join: an older server without that localize field falls back to the 4-cap default.
   function applyNames(list) {
     return (list ?? []).map((row) => {
       const named = names.get(row.ego_id);
@@ -823,6 +964,7 @@ async function pageEgos() {
         name: named?.name ?? '',
         sinner: named?.sinner ?? '',
         sinner_id: named?.sinner_id ?? null,
+        max_gacksung: named?.max_gacksung ?? SYNC_MAX,
       };
     });
   }
@@ -841,6 +983,7 @@ async function pageEgos() {
     });
 
     const shown = visible();
+    batch.setCount(shown.length);
     countNode.textContent = `${shown.length} / ${rows.length}`;
     listHost.replaceChildren(...shown.map(tile));
     if (shown.length === 0) {
@@ -1070,7 +1213,7 @@ async function pageSave() {
     const [userinfo, uid, account] = await Promise.all([
       api.post('/dashboard/userinfo'),
       api.post('/dashboard/ingameid'),
-      api.get('/admin/account.json').catch(() => null),
+      api.post('/dashboard/account').catch(() => null),
     ]);
     userInfo = userinfo;
     ingameId = uid?.ingameId ?? 1;
@@ -1130,11 +1273,8 @@ async function pageItems() {
       section({ title: t('bulk'), desc: t('bulkDesc') },
         h('div', { class: 'card' },
           h('div', { class: 'btn-row' },
-            bulkButton(t('maxLevel'), t('confirmMaxLevel'), t('maxLevelOk'), '/admin/action/max-level'),
-            bulkButton(t('unlockAll'), t('confirmUnlockAll'), t('unlockAllOk'), '/admin/action/unlock-all')),
-          h('p', { class: 'hint', style: 'margin-top:0.75rem' },
-            t('adminFallback'),
-            h('a', { href: '/admin' }, '/admin'))))));
+            bulkButton(t('maxLevel'), t('confirmMaxLevel'), t('maxLevelOk'), '/dashboard/actions/max-level'),
+            bulkButton(t('unlockAll'), t('confirmUnlockAll'), t('unlockAllOk'), '/dashboard/actions/unlock-all'))))));
 
   function bulkButton(label, confirmText, okText, path) {
     const button = h('button', { class: 'btn btn-ghost', type: 'button' }, label);
@@ -1142,7 +1282,7 @@ async function pageItems() {
       if (!window.confirm(confirmText)) return;
       busy(button, t('saving'), async () => {
         try {
-          await fetch(path, { method: 'POST' }); // redirects to the HTML panel; the body is irrelevant
+          await api.post(path);
           toast(okText, 'ok');
           await load();
         } catch (error) {
@@ -1255,7 +1395,7 @@ async function pageItems() {
   async function load() {
     // The catalogue is a nicety: if the localisation is missing the page still works with raw ids.
     const [accountData, catalogData] = await Promise.all([
-      api.get('/admin/account.json'),
+      api.post('/dashboard/account'),
       api.post('/dashboard/items/catalog', { lang: currentTextLang() }).catch(() => []),
     ]);
     account = accountData;
@@ -1279,7 +1419,7 @@ async function pageItems() {
     };
     try {
       await busy(saveButton, t('saving'), async () => {
-        account = await api.post('/admin/account.json', payload);
+        account = await api.post('/dashboard/account/update', payload);
         fill();
         toast(t('accountOk'), 'ok');
       });

@@ -334,6 +334,11 @@ textarea.input {
 
 .btn-row { display: flex; flex-wrap: wrap; gap: 0.75rem; }
 
+/* Batch controls on the identity and E.G.O pages: value boxes, heading count, Apply. */
+.batch-field > .field-label { display: flex; align-items: center; gap: 0.6rem; }
+.batch-field .btn-row { align-items: flex-end; }
+.batch-count { text-transform: none; letter-spacing: 0.04em; font-weight: 400; }
+
 .check {
   display: inline-flex;
   align-items: center;
