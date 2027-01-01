@@ -273,6 +273,7 @@ public sealed class Formation
     // Rust field name typo `perv` (not `prev`) - kept verbatim, it's the wire contract.
     public long pervPersonalityId;
     public long nextPersonalityId;
+    public long skinId;
     public List<Egos2> egos = new();
 }
 

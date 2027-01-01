@@ -5,6 +5,7 @@ using Microsoft.AspNetCore.Mvc.Testing;
 using Microsoft.AspNetCore.TestHost;
 using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Extensions.Logging;
+using OpenLethe.Server.Extraction;
 using OpenLethe.Server.Handlers;
 
 // The three ways this layer used to look like a network fault instead of a diagnosis:
@@ -104,7 +105,12 @@ public class AssetProxyFaultReportingTests : IDisposable
             if (catalogSource is not null) b.UseSetting("AssetCatalogSource", catalogSource);
             if (capture is not null) b.ConfigureLogging(lb => { lb.ClearProviders(); lb.AddProvider(capture); });
             b.ConfigureTestServices(s =>
-                s.AddHttpClient("AssetProxy").ConfigurePrimaryHttpMessageHandler(() => upstream));
+            {
+                // The fake GameDir is for proxy tests. Never unpack the machine's Unity
+                // cache over the checked-in tables that all test hosts share.
+                s.AddSingleton<IStaticDataExtractor, NullStaticDataExtractor>();
+                s.AddHttpClient("AssetProxy").ConfigurePrimaryHttpMessageHandler(() => upstream);
+            });
         }
     }
 

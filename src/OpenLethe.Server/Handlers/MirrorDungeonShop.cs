@@ -1,3 +1,4 @@
+using OpenLethe.Server.Defaults;
 using OpenLethe.Server.MirrorDungeon.Mapping;
 using OpenLethe.Server.MirrorDungeon.Model;
 using OpenLethe.Server.MirrorDungeon.Rules;
@@ -336,6 +337,33 @@ public static class MirrorDungeonShopEndpoints
             await HandlerContext.SaveAsync(ctx);
             var result = new SelectFormationMirrorDungeonResult { saveInfo = save };
             return Results.Json(global::ResponsePacket<SelectFormationMirrorDungeonResult>.Ok(result, selectFormationId), global::PacketJson.Options);
+        });
+
+        var changeSkinId = global::PacketRouting.ResolvePacketId<global::ResPacket_ChangeFormationSkinMirrorDungeon>();
+        app.MapPost("/api/ChangeFormationSkinMirrorDungeon", async (HttpContext ctx) =>
+        {
+            var account = await HandlerContext.ResolveAsync(ctx, SaveColumn.Md);
+            if (account is null) return Results.Unauthorized();
+            var save = AccountFields.Get<MirrorOriginSaveInfo>(account.MdSaveInfo);
+            var p = await HandlerContext.ReadParamsAsync<global::ReqPacket_ChangeFormationSkinMirrorDungeon>(ctx);
+            if (save is null || p?.formation is not { Count: > 0 }) return Results.BadRequest();
+
+            // The client sends only changed slots, with pervPersonalityId = -1.
+            // A skin change costs nothing and does not consume a shop formation swap.
+            var units = save.currentInfo.dul;
+            foreach (var slot in p.formation)
+            {
+                if (slot is null) return Results.BadRequest();
+                var unit = units.Find(u => u.pid == slot.nextPersonalityId);
+                if (unit is null || !SkinDefaults.CanEquip(unit.pid, slot.skinId)) return Results.BadRequest();
+                unit.sid = slot.skinId;
+            }
+
+            account.MdSaveInfo = AccountFields.Set(save);
+            await HandlerContext.SaveAsync(ctx);
+            var response = global::ResponsePacket<object>.Ok(new { dungeonUnitList = units }, changeSkinId);
+            ((UpdatedFormat)response.updated!).personalitySkinList = [];
+            return Results.Json(response, global::PacketJson.Options);
         });
 
         app.MapPost("/api/PurchaseFormationMirrorDungeon", async (HttpContext ctx) =>

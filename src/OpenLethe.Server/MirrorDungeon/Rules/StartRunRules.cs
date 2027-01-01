@@ -222,6 +222,7 @@ public static class StartRunRules
             UpgradeIndices = new(),
             Mlos = 0,
             PersonalityId = u.nextPersonalityId,
+            Sid = u.skinId,
             CurrentHp = 10000,
             Cm = 0,
             Mhos = 0,
@@ -264,6 +265,7 @@ public static class StartRunRules
             var egoMap = new Dictionary<long, long>();
             foreach (var e in replacement.egos) egoMap[e.prevEgoId] = e.nextEgoId; // last wins
             unit.PersonalityId = replacement.nextPersonalityId;
+            unit.Sid = replacement.skinId;
             foreach (var ego in unit.EgoSkills)
                 if (egoMap.TryGetValue(ego.Id, out var newId)) ego.Id = newId;
         }

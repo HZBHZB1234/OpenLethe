@@ -134,9 +134,8 @@ public static class LoadUserDataAllEndpoint
                 userUnlockCodeList = DefaultData.GetFormattedUserCodes(),
                 eventRewardStateList = new(),
                 danteAbilityList = BuildDanteAbilityList(danteIds, account.BossRaidSaveInfo),
-                personalitySkinList = DefaultData.GetFormattedPersonalities()
-                    .Select(p => new PersonalitySkin { id = p.personality_id, regdate = "" })
-                    .ToList(),
+                personalitySkinList = SkinDefaults.Personalities(),
+                userUISkinList = SkinDefaults.Ui(),
             };
 
             var result = new global::ResPacket_LoadUserDataAll
