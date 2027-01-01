@@ -494,20 +494,6 @@ public static class ReplayMasks
         [("run2", 358)] = new[] { "result.cost" },
         [("run2", 365)] = new[] { "result.cost" },
 
-        // ExitMapNode regular-battle reward-event roll (BLOCKED - RNG). On e==1/e==5 battle nodes,
-        // GetBattleRewardCase and GetEgogift are PROBABILISTIC rewards: the encounter's static
-        // rewardList (mirrordungeon-encounterinfos-07-extreme.json) lists each with a `probability`
-        // of 0.075-0.5 (only 1.0 entries are guaranteed). Whether one procs is a server-side roll the
-        // battle-less replay cannot reproduce, so the rre count differs by that rolled entry on the
-        // records where our fixed emission (e==5 => GetEgogift+GetBattleRewardCase; e==1 => none)
-        // disagrees with the capture's roll. rre CONTENTS (card levels, theme gift) are already RNG.
-        // Mask the parent rre on just those records; every non-rolled ExitMapNode byte-verifies rre.
-        [("run2", 51)] = new[] { "result.currentInfo.rre" },
-        [("run2", 143)] = new[] { "result.currentInfo.rre" },
-        [("run2", 147)] = new[] { "result.currentInfo.rre" },
-        [("run2", 178)] = new[] { "result.currentInfo.rre" },
-        [("run2", 188)] = new[] { "result.currentInfo.rre" },
-
         // ---- Sub-group I: start-of-run account-roster/starlight state (BLOCKED) ----
         // pslp (EnterMD) is the account's personal starlight-pack balance, hardcoded to run-1's
         // 383 in the wire type; run-2's account carries 359. pfb (SelectFormation slinfo.pfb) is the
@@ -563,20 +549,18 @@ public static class ReplayMasks
         [("run2", 217)] = new[] { "result.currentInfo.efs.egmlos" },
         [("run2", 221)] = new[] { "result.currentInfo.efs.egmlos" },
         [("run2", 229)] = new[] { "result.currentInfo.efs.egmlos" },
-        // seq241/279/304/308 also mask the RNG battle-reward rre roll (see the ExitMapNode
-        // reward-event block above); egmlos stays blocked here.
-        [("run2", 241)] = new[] { "result.currentInfo.efs.egmlos", "result.currentInfo.rre" },
+        [("run2", 241)] = new[] { "result.currentInfo.efs.egmlos" },
         [("run2", 245)] = new[] { "result.currentInfo.efs.egmlos" },
         [("run2", 248)] = new[] { "result.currentInfo.efs.egmlos" },
         [("run2", 251)] = new[] { "result.currentInfo.efs.egmlos" },
         [("run2", 260)] = new[] { "result.currentInfo.efs.egmlos" },
         [("run2", 270)] = new[] { "result.currentInfo.efs.egmlos" },
         [("run2", 274)] = new[] { "result.currentInfo.efs.egmlos" },
-        [("run2", 279)] = new[] { "result.currentInfo.efs.egmlos", "result.currentInfo.rre" },
+        [("run2", 279)] = new[] { "result.currentInfo.efs.egmlos" },
         [("run2", 290)] = new[] { "result.currentInfo.efs.egmlos" },
         [("run2", 301)] = new[] { "result.currentInfo.efs.egmlos" },
-        [("run2", 304)] = new[] { "result.currentInfo.efs.egmlos", "result.currentInfo.rre" },
-        [("run2", 308)] = new[] { "result.currentInfo.efs.egmlos", "result.currentInfo.rre" },
+        [("run2", 304)] = new[] { "result.currentInfo.efs.egmlos" },
+        [("run2", 308)] = new[] { "result.currentInfo.efs.egmlos" },
         [("run2", 312)] = new[] { "result.currentInfo.efs.egmlos" },
         [("run2", 324)] = new[] { "result.currentInfo.efs.egmlos" },
         // seq339 is the floor-13/14 hidden-boss CLEAR (sub-group J): battle-outcome dul ch/cm,

@@ -262,7 +262,13 @@ public class MdExtremeReplayTests(SqliteFixture db)
     public async Task Replays_CoveredEndpoints_Match()
     {
         db.RequireDb();
-        await using var factory = new DbWebAppFactory(db.DbPath);
+        // Replay only the random decisions, leaving eligibility, ordering, counts and
+        // actual packet construction to the server. Guaranteed rewards never consult this.
+        JsonArray? rolledRewards = null;
+        await using var factory = new DbWebAppFactory(db.DbPath)
+        {
+            EncounterRoll = type => rolledRewards?.Any(r => (string?)r?["rt"] == type) == true ? 0 : 0.999999,
+        };
 
         var name = $"replay_{Guid.NewGuid():N}";
         string jwt;
@@ -290,6 +296,8 @@ public class MdExtremeReplayTests(SqliteFixture db)
 
                 if (Covered.Contains(rec.Path) && rec.Req is not null)
                 {
+                    rolledRewards = rec.Path == "/api/ExitMirrorDungeonMapNode"
+                        ? rec.Res?["result"]?["currentInfo"]?["rre"] as JsonArray : null;
                     var req = rec.Req.DeepClone();
                     if (req["userAuth"] is JsonObject ua) ua["authCode"] = jwt;
                     var resp = await client.PostAsync(rec.Path, JsonContent.Create(req));

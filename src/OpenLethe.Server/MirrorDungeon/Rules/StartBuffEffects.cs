@@ -54,12 +54,8 @@ public static class StartBuffEffects
     public static long FreeRefreshes(Run run) => Sum(run, StartBuffEffect.FreeRefresh);
     public static long FreeKeywordRefreshes(Run run) => Sum(run, StartBuffEffect.FreeKeywordRefresh);
 
-    // Binary Star-shop's "greater chance for high Tier E.G.O Gifts to appear in Shops". The data
-    // gives no number (value 1 on every level); Tier 3+ shop shares are doubled.
-    public const double HighTierShopMultiplier = 1.5;
-
-    public static double ShopHighTierMultiplier(Run run) =>
-        Sum(run, StartBuffEffect.ShopHighTierChance) > 0 ? HighTierShopMultiplier : 1.0;
+    // Binary Star-shop shifts the shop one grade band at any enhancement level.
+    public static bool HasHighTierShopBonus(Run run) => Sum(run, StartBuffEffect.ShopHighTierChance) > 0;
 
     // Moon Star-shop+/++: "+10% / +25% chance for Super Shop to appear", on top of the base odds.
     public static long SuperShopBonusPercent(Run run) => Sum(run, StartBuffEffect.EnhancedShopProb);

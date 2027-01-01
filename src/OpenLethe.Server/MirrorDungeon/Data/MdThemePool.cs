@@ -37,24 +37,18 @@ public sealed class MdThemePool
         _ => new[] { .42, .26, .18, .13, .01 },
     };
 
-    // weightMultiplier is the shop-keyword boost (shopKeywordRefreshWeightMultiplier, 12.5): an
-    // on-keyword gift weighs that much more than its tier share alone would give it.
-    // highTierMultiplier scales the Tier 3+ shares (Binary Star-shop's high-tier shop chance).
-    public static List<long> EgoGiftWeighted(long floor, long egoId, double weightMultiplier = 1.0,
-        double highTierMultiplier = 1.0)
+    // Legacy floor-clear / additional reward pools retain their per-ID weights.
+    public static List<long> EgoGiftWeighted(long floor, long egoId)
     {
         var tier = (MdEgoData.DetermineEgoTier(egoId) ?? 1) - 1;
         var weights = GetEgoGiftWeights(floor);
         var prob = tier >= 0 && tier < weights.Length ? weights[tier] : 0;
-        if (tier >= 2) prob *= highTierMultiplier;
-        var weight = (int)(100 * prob * weightMultiplier);
-        return Enumerable.Repeat(egoId, weight).ToList();
+        return Enumerable.Repeat(egoId, (int)(100 * prob)).ToList();
     }
 
-    public static long? SelectRandomEgoFromPool(List<long> pool, long floor, Func<long, bool> filter, double weightMultiplier = 1.0,
-        double highTierMultiplier = 1.0)
+    public static long? SelectRandomEgoFromPool(List<long> pool, long floor, Func<long, bool> filter)
     {
-        var weighted = pool.Where(filter).SelectMany(id => EgoGiftWeighted(floor, id, weightMultiplier, highTierMultiplier)).ToList();
+        var weighted = pool.Where(filter).SelectMany(id => EgoGiftWeighted(floor, id)).ToList();
         return weighted.Count == 0 ? null : weighted[Random.Shared.Next(weighted.Count)];
     }
 
@@ -112,21 +106,15 @@ public sealed class MdThemePool
         if (dropPool is null) return new List<long>();
 
         var giftPool = new HashSet<long>(dropPool.egoGifts);
-        giftPool.ExceptWith(ExcludedGifts(dropPool, dungeonIdx));
+        var excluded = ExcludedGifts(dropPool, dungeonIdx);
 
-        // Rust removes every theme's specific_ego_gift_pool (including this one), then
-        // re-adds this theme's - net effect: only this theme's specific pool survives.
+        // Remove all pack exclusives before adding this pack (including its custom gifts).
         foreach (var t in pools.Values)
             giftPool.ExceptWith(t.specificEgoGiftPool);
 
-        if (!pools.TryGetValue(themeId, out var theme)) return new List<long>();
-        foreach (var id in theme.specificEgoGiftPool)
-            giftPool.Add(id);
-
-        // The pack's own gifts are always on sale on its floor. For every built-in pack this adds
-        // nothing (its ThemeDropPool already sits inside the season pool plus its specific gifts);
-        // a custom pack's egoGiftPool is how its gifts reach the shop at all.
-        giftPool.UnionWith(ThemeDropPool(themeId, dungeonIdx));
+        if (!pools.TryGetValue(themeId, out var theme)) return [];
+        giftPool.UnionWith(GetCombinedEgoGiftPool(theme));
+        giftPool.ExceptWith(excluded);
 
         // Rust removes every fixed-recipe OUTPUT from the shop pool (those are craft-only).
         giftPool.ExceptWith(MdEgoFusion.EgoRecipeMapping.Values);
@@ -156,55 +144,52 @@ public sealed class MdThemePool
         return giftPool.OrderBy(id => id).ToList();
     }
 
-    // owned: gifts the run already has. A shop never offers those, so they leave the pool up front
-    // (rather than being filtered out of the result) and every slot still fills with one the run lacks.
-    // highTierMultiplier: see EgoGiftWeighted. dungeonIdx: the run's difficulty, see ShopEgoGiftsPool.
-    public List<long> SelectRandomShopEgos(long themeId, int count, long floor, string? keyword,
-        IReadOnlyCollection<long>? owned = null, double highTierMultiplier = 1.0, long? dungeonIdx = null)
+    // Roll once when the pack is offered. The selected theme persists these
+    // IDs; entering the shop or reloading must never regenerate its rate-ups.
+    public List<long> RateUpGifts(long themeId, long dungeonIdx, Random? random = null)
     {
-        var giftPool = ShopEgoGiftsPool(themeId, dungeonIdx);
-        if (owned is { Count: > 0 }) giftPool.RemoveAll(owned.Contains);
-        var chosen = new List<long>();
-
-        // No real keyword (the shop's first roll sends null, a plain refresh the literal "None"):
-        // every slot draws from the whole pool. Splitting it into "keyword == keyword" and the
-        // rest filled half the shop from the few gifts whose own keyword is that very value - the
-        // ten "None" economy gifts (Rebate Token, Pamphlet, Special Catalogue, ...) on a refresh,
-        // the keyword-less ones on entry.
-        if (string.IsNullOrEmpty(keyword) || keyword == "None")
+        if (!pools.TryGetValue(themeId, out var theme)) return [];
+        var rng = random ?? Random.Shared;
+        var chances = theme.specificEgoGiftForUpegsProbs ?? MdCommonTable.SpecificGiftUpChances;
+        var special = theme.specificEgoGiftPool.ToHashSet();
+        var regulars = new List<long>();
+        var exclusives = new List<long>();
+        foreach (var id in ThemeDropPool(themeId, dungeonIdx))
         {
-            for (var i = 0; i < count; i++)
-            {
-                var picked = SelectRandomEgoFromPool(giftPool, floor, id =>
-                    !chosen.Contains(id) && MdEgoData.GetById(id) is not null, 1.0, highTierMultiplier);
-                if (picked is { } id2) chosen.Add(id2);
-            }
-
-            Random.Shared.Shuffle(CollectionsMarshal.AsSpan(chosen));
-            return chosen;
+            if (MdEgoData.DetermineEgoTier(id) is not (>= 1 and <= 5)) continue;
+            if (!special.Contains(id)) regulars.Add(id);
+            else if (!theme.excludeSpecificEgoGiftFromUpEgs) exclusives.Add(id);
         }
 
-        // A real keyword weights on-keyword gifts by the retail table's
-        // shopKeywordRefreshWeightMultiplier on top of their tier weight.
-        var keywordBoost = MdCommonTable.KeywordRefreshWeightMultiplier;
-
-        var matchingCount = (count + 1) / 2; // div_ceil(2)
-        for (var i = 0; i < matchingCount; i++)
+        var picks = new List<long>(4);
+        for (var i = 0; i < 4; i++)
         {
-            var picked = SelectRandomEgoFromPool(giftPool, floor, id =>
-                !chosen.Contains(id) && MdEgoData.GetById(id) is { } g && g.keyword == keyword, keywordBoost, highTierMultiplier);
-            if (picked is { } id2) chosen.Add(id2);
+            var preferSpecific = i < chances.Count && rng.NextDouble() < chances[i];
+            var from = (preferSpecific || regulars.Count == 0) && exclusives.Count > 0
+                ? exclusives : regulars;
+            if (from.Count == 0) break;
+            var index = rng.Next(from.Count);
+            picks.Add(from[index]);
+            from.RemoveAt(index);
         }
+        return picks;
+    }
 
-        var remaining = count - chosen.Count;
-        for (var i = 0; i < remaining; i++)
-        {
-            var picked = SelectRandomEgoFromPool(giftPool, floor, id =>
-                !chosen.Contains(id) && MdEgoData.GetById(id) is { } g && g.keyword != keyword, 1.0, highTierMultiplier);
-            if (picked is { } id2) chosen.Add(id2);
-        }
+    public List<long> SelectRandomShopEgos(long themeId, int count, long floor, string? keyword,
+        IReadOnlyCollection<long>? owned = null, bool boosted = false, long? dungeonIdx = null,
+        IReadOnlyCollection<long>? rateUps = null, Random? random = null)
+    {
+        var gifts = ShopEgoGiftsPool(themeId, dungeonIdx);
+        if (owned is { Count: > 0 }) gifts.RemoveAll(owned.Contains);
+        var weights = MdGiftRolls.ShopWeights(floor, boosted, MdGiftRolls.HasKeyword(keyword));
+        return MdGiftRolls.Draw(gifts, count, floor, weights, keyword, rateUps, random ?? Random.Shared);
+    }
 
-        Random.Shared.Shuffle(CollectionsMarshal.AsSpan(chosen));
-        return chosen;
+    // Battle popups may offer an owned gift. Claiming it handles conversion to a Vestige.
+    internal long? BattleGift(long themeId, long dungeonIdx, long floor, IReadOnlyCollection<long>? rateUps, Random rng)
+    {
+        var gifts = ThemeDropPool(themeId, dungeonIdx);
+        var picked = MdGiftRolls.Draw(gifts, 1, floor, MdGiftRolls.BattleWeights(floor), null, rateUps, rng);
+        return picked.Count == 0 ? null : picked[0];
     }
 }

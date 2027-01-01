@@ -14,6 +14,9 @@ namespace OpenLethe.Server.MirrorDungeon.Rules;
 // See the handler-migration Task 7 brief.
 public static class RewardEngine
 {
+    // Optional roll source for deterministic replays. Values are in [0, 1).
+    public delegate double EncounterRoll(string rewardType);
+
     // Owned ego gift 9187 "Special Catalogue" - verbatim port of
     // Handlers/MirrorDungeonMap.cs EncounterCardBonusGift (:84).
     private const long EncounterCardBonusGift = 9187;
@@ -40,14 +43,14 @@ public static class RewardEngine
 
     // Verbatim port of Handlers/MirrorDungeonMap.cs BuildBattleRewardCase (:89-105), retargeted
     // to the domain RewardEvent.
-    private static RewardEvent BuildBattleRewardCase(long cnf, int extraChoices)
+    private static RewardEvent BuildBattleRewardCase(long cnf, int extraChoices, MdEncounterRewards.Reward? reward = null)
     {
-        var sh = cnf <= 1 ? 2 : 3;
+        var sh = reward?.showNumber ?? (cnf <= 1 ? 2 : 3);
         var candidates = MdEncounterCard.PickRandomEncounterCards(7, includeStarlightMinMax: true);
         return new RewardEvent
         {
             Rt = "GetBattleRewardCase",
-            Se = 1,
+            Se = reward?.selectNumber ?? 1,
             Sh = sh,
             Pool = OpenLethe.Server.MdMapGen.ChooseMultiple(candidates, sh + extraChoices),
             PoolV2 = new(),
@@ -94,7 +97,8 @@ public static class RewardEngine
         List<EgoSkillStock> egoSkillStockList,
         List<JsonNode> abnormalityLogs,
         IReadOnlyList<ThemeStatic>? customThemes = null,
-        List<AcquiredEgogifts>? updatedEgoGifts = null)
+        List<AcquiredEgogifts>? updatedEgoGifts = null,
+        EncounterRoll? encounterRoll = null)
     {
         run.Floor.Current = new CurrentPosition { F = node.f, S = node.s, Nid = node.nid };
 
@@ -136,7 +140,7 @@ public static class RewardEngine
         run.ChoiceEvents.Clear();
         run.Etype = -1;
         // Every exit rebuilds RewardEvents from the node it clears; the battle-type branches
-        // below reassign it, and non-battle nodes (normal battle e==1, shop e==10, gift-less
+        // below reassign it, and non-battle nodes (shop e==10, gift-less
         // events) leave it empty. Reset here so stale reward events don't leak through.
         run.RewardEvents = new();
 
@@ -147,11 +151,7 @@ public static class RewardEngine
         var matchingNode = run.Floor.Nodes.First(n => n.Nid == node.nid);
 
         run.Eid = matchingNode.Eid;
-        var floor = SharedRules.CurrentFloor(run);
-        // cnf == matchingNode.F == the 0-based floor index being CLEARED. Distinct from `floor`
-        // (LevelAdders.Count), which runs ahead. ALL static-data reward lookups (enemy-buff
-        // pool, battle-reward-case tier, constraints, boss-stage rewardList) key on cnf, never
-        // on `floor`.
+        // The cleared map node is authoritative; LevelAdders can already be one floor ahead.
         var cnf = matchingNode.F;
 
         // Ego-gift level-cap offset - recompute from currently-owned egs (see SharedRules.
@@ -169,13 +169,8 @@ public static class RewardEngine
         // Event nodes (e==3) realize the deferred confirmed-gift chain here. The exit request
         // carries no gift data - re-derive by replaying the resolved pce chain snapshotted above
         // against a throwaway collector: eid starts at the node's base event id (matchingNode.Eid,
-        // == the id just appended to Peids), walking each entry's Nei. Hidden 993xxx gifts already
-        // landed in Gifts during UpdateMapNode, so the not-already-present check below naturally
-        // skips them; normal 9xxx gifts get added here, one GetConfirmedEgogiftOnWinBattle
-        // RewardEvent each, in derivation order. NOTE: grants are a RAW add (not
-        // SharedRules.GrantEgoGift's already-owned -> Vestige rule) - the handler's byte-exact
-        // behavior for this branch never routes through GrantEgoGift, so this preserves that
-        // exactly rather than reinterpreting it.
+        // == the id just appended to Peids). Hidden effects already landed during UpdateMapNode.
+        // Report the actual gift after duplicate-to-Vestige conversion, as for hard abno battles.
         if (matchingNode.E == 3)
         {
             var collector = new GiftCollectorSave();
@@ -203,7 +198,7 @@ public static class RewardEngine
                     Rt = "GetConfirmedEgogiftOnWinBattle",
                     Se = 1,
                     Sh = 1,
-                    Pool = new() { giftId },
+                    Pool = new() { run.Gifts.Items[^1].Id },
                     // PoolV2/PoolV3 deliberately left null - see RewardEvent.
                 });
             }
@@ -387,22 +382,28 @@ public static class RewardEngine
             run.RewardEvents = rre;
         }
 
-        // Abno battle or hard battle: RewardEvents order (verified) [ GetEgogift, GetBattleRewardCase ].
-        if (matchingNode.E == 5 || matchingNode.E == 2)
+        if (matchingNode.E is 1 or 2 or 5)
         {
-            run.RewardEvents = new()
+            var theme = run.ThemeFloors.LastOrDefault(t => t.F == cnf);
+            foreach (var reward in MdEncounterRewards.For(run.Idx, cnf, matchingNode.E))
             {
-                new RewardEvent
+                if (reward.probability <= 0 || (reward.probability < 1 &&
+                    (encounterRoll?.Invoke(reward.type) ?? Random.Shared.NextDouble()) >= reward.probability))
+                    continue;
+
+                if (reward.type == "GetEgogift")
                 {
-                    Rt = "GetEgogift",
-                    Se = 1,
-                    Sh = 1,
-                    Pool = new MdThemePool(customThemes).SelectRandomEgosFromPool(SharedRules.ThemePackId(run), 1, floor),
-                    PoolV2 = new(),
-                    PoolV3 = new(),
-                },
-                BuildBattleRewardCase(cnf, EncounterCardBonus(run)),
-            };
+                    var id = new MdThemePool(customThemes).BattleGift(theme?.Tfid ?? SharedRules.ThemePackId(run),
+                        run.Idx, cnf, theme?.Upegs, Random.Shared);
+                    if (id is null) continue;
+                    run.RewardEvents.Add(new RewardEvent
+                    {
+                        Rt = reward.type, Se = 1, Sh = 1, Pool = [id.Value], PoolV2 = [], PoolV3 = [],
+                    });
+                }
+                else if (reward.type == "GetBattleRewardCase")
+                    run.RewardEvents.Add(BuildBattleRewardCase(cnf, EncounterCardBonus(run), reward));
+            }
         }
 
         // Pay what the client shows on the node: the common table's victory cost for this

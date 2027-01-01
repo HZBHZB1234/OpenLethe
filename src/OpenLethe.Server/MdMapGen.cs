@@ -528,7 +528,7 @@ public static class MdMapGen
                 idx = act,
                 tfid = theme.id,
                 egs = themePool.FloorRewardEgos(theme.id, 4, selectionFloor),
-                upegs = new List<long> { 9051, 9048, 9001, 9066 },
+                upegs = themePool.RateUpGifts(theme.id, act),
             })
             .ToList();
     }
@@ -541,7 +541,7 @@ public static class MdMapGen
         // like RecreateThemes' later re-rolls.
         egs = pool.FloorRewardEgos(theme.id, hard ? 4 : 3, floor),
         idx = hard ? 1 : 0,
-        upegs = new List<long> { 9051, 9048, 9001, 9066 },
+        upegs = pool.RateUpGifts(theme.id, hard ? 1 : 0),
     };
 
     // Port of Rust's `choose_multiple` usage - random k distinct elements, or all (shuffled)

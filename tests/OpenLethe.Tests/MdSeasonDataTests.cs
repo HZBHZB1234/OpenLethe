@@ -89,17 +89,18 @@ public class MdSeasonDataTests
     }
 
     [Fact]
-    public void KeywordRefresh_FillsItsShareWithOnKeywordGifts()
+    public void KeywordRefresh_WeightsMatchesWithoutEnforcingAQuota()
     {
         var pool = new MdThemePool();
-        var onKeyword = MdEgoData.AllIds().Count(id => MdEgoData.GetById(id)?.keyword == "Burst");
-        Assert.True(onKeyword >= 5, $"only {onKeyword} Burst gifts in the table");
-
-        var theme = MdThemeData.AllThemes().First(t => pool.ShopEgoGiftsPool(t.id, 0).Count(id => MdEgoData.GetById(id)?.keyword == "Burst") >= 5);
-        var picked = pool.SelectRandomShopEgos(theme.id, 9, 0, "Burst", null, 1.0, 0);
-
-        Assert.Equal(5, picked.Count(id => MdEgoData.GetById(id)?.keyword == "Burst")); // div_ceil(9, 2)
-        Assert.Equal(9, picked.Count);
+        var random = new Random(311);
+        var counts = Enumerable.Range(0, 250).Select(_ =>
+        {
+            var gifts = pool.SelectRandomShopEgos(1001, 9, 3, "Burst", dungeonIdx: 1, random: random);
+            Assert.Equal(9, gifts.Distinct().Count());
+            return gifts.Count(id => MdEgoData.GetById(id)?.keyword == "Burst");
+        }).ToList();
+        Assert.Contains(counts, n => n < 5);
+        Assert.Contains(counts, n => n > 5);
     }
 
     [Fact]

@@ -86,6 +86,9 @@ public class MirrorDungeonMapHandlerTests(SqliteFixture db)
         var stored = AccountFields.Get<MirrorOriginSaveInfo>((await GetAccount(f, name)).MdSaveInfo)!;
         var shopNode = stored.dungeonMap.ns.Single(n => n.e == 10);
         shopNode.eid = 1;
+        // Two living sinners supply the two named skill-replacement slots.
+        stored.currentInfo.dul.Add(new Dungeonunitlist1 { pid = 10101, ch = 10000 });
+        stored.currentInfo.dul.Add(new Dungeonunitlist1 { pid = 10201, ch = 10000 });
         await SetSave(f, name, stored);
 
         var enterResp = await client.PostAsJsonAsync("/api/EnterMirrorDungeonMapNode",
@@ -102,6 +105,11 @@ public class MirrorDungeonMapHandlerTests(SqliteFixture db)
 
         var final = AccountFields.Get<MirrorOriginSaveInfo>((await GetAccount(f, name)).MdSaveInfo)!;
         Assert.Equal(10, final.currentInfo.shop.slots.Count);
+        var offered = final.currentInfo.shop.slots.Where(s => s.t == "eg").Select(s => s.id).ToList();
+        Assert.Equal(7, offered.Distinct().Count());
+        Assert.DoesNotContain(9001L, offered);
+        Assert.DoesNotContain(9002L, offered);
+        Assert.All(offered, id => Assert.InRange(MdEgoData.DetermineEgoTier(id)!.Value, 1, 3));
         Assert.Equal(shopNode.nid, final.currentInfo.cn.nid);
     }
 
@@ -178,6 +186,8 @@ public class MirrorDungeonMapHandlerTests(SqliteFixture db)
         await client.PostAsJsonAsync("/api/EnterMirrorDungeon", Body(jwt, new { dungeonid = 4, idx = 0 }));
 
         var save = AccountFields.Get<MirrorOriginSaveInfo>((await GetAccount(f, name)).MdSaveInfo)!;
+        // One living sinner supplies the named skill-replacement slot.
+        save.currentInfo.dul.Add(new Dungeonunitlist1 { pid = 10101, ch = 10000 });
         // Normal shop (eid == 0, the default) -> 5 slots, nr == 3.
         save.dungeonMap.ns.Add(new Ns { f = 0, s = 1, nid = 301, e = 10, eid = 0 });
         // Ordinary battle node (e == 1) -> no shopInfo key, nr == 4.
@@ -286,7 +296,7 @@ public class MirrorDungeonMapHandlerTests(SqliteFixture db)
     public async Task ExitMapNode_AbnoBattleNode_SetsGetEgogiftReward()
     {
         db.RequireDb();
-        await using var f = new DbWebAppFactory(db.DbPath);
+        await using var f = new DbWebAppFactory(db.DbPath) { EncounterRoll = _ => 0 };
         var (jwt, name) = await NewAccount(f);
         var client = f.CreateClient();
         await client.PostAsJsonAsync("/api/EnterMirrorDungeon", Body(jwt, new { dungeonid = 4, idx = 0 }));
@@ -316,7 +326,7 @@ public class MirrorDungeonMapHandlerTests(SqliteFixture db)
         Assert.Equal(2, rre[1].GetProperty("pool").GetArrayLength());
 
         var stored = AccountFields.Get<MirrorOriginSaveInfo>((await GetAccount(f, name)).MdSaveInfo)!;
-        Assert.Equal(500 + 100, stored.currentInfo.cost); // node e=5 default cost 100
+        Assert.Equal(save.currentInfo.cost + 100, stored.currentInfo.cost); // node e=5 default cost 100
     }
 
     [SkippableFact]

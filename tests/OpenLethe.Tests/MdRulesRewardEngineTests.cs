@@ -136,7 +136,7 @@ public class MdRulesRewardEngineTests
         Assert.Equal(new List<long> { 9021, vestige, 9134 }, run.Gifts.Items.Select(g => g.Id).ToList());
         Assert.Equal(9021, run.Gifts.Items[1].Oid);
         Assert.Equal(2, run.RewardEvents.Count);
-        Assert.Equal(new List<long> { 9021 }, run.RewardEvents[0].Pool);
+        Assert.Equal(new List<long> { vestige }, run.RewardEvents[0].Pool);
         Assert.Equal(new List<long> { 9134 }, run.RewardEvents[1].Pool);
     }
 

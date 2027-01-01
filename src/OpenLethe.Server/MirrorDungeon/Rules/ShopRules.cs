@@ -167,6 +167,16 @@ public static class ShopRules
         egs.RemoveAt(index);
     }
 
+    internal static List<long> RollGifts(Run run, long floor, int count, string? keyword,
+        IReadOnlyList<ThemeStatic>? customThemes)
+    {
+        var theme = run.ThemeFloors.LastOrDefault(t => t.F == floor);
+        return new MdThemePool(customThemes).SelectRandomShopEgos(
+            theme?.Tfid ?? SharedRules.ThemePackId(run), count, floor, keyword,
+            SharedRules.OwnedGiftIds(run), StartBuffEffects.HasHighTierShopBonus(run),
+            run.Idx, theme?.Upegs);
+    }
+
     // RefreshShopEgoGiftsMirrorDungeon. Rerolls every currently-available (s==1) gift slot's id IN
     // PLACE - position, type, and availability preserved; sold-out slots left completely
     // untouched. Only "eg" slots: the "up" slots hold PERSONALITY ids and "upt" is the id-0
@@ -181,13 +191,13 @@ public static class ShopRules
     public static void RefreshShop(Run run, string? keyword, IReadOnlyList<ThemeStatic>? customThemes = null)
     {
         var giftSlots = run.Shop.Slots.Where(s => s.T == "eg" && s.S == 1).ToList();
-        var randomGifts = new MdThemePool(customThemes).SelectRandomShopEgos(
-            SharedRules.ThemePackId(run), Math.Min(giftSlots.Count, 30), SharedRules.CurrentFloor(run), keyword,
-            SharedRules.OwnedGiftIds(run), StartBuffEffects.ShopHighTierMultiplier(run), run.Idx);
-
-        var giftQueue = new Queue<long>(randomGifts);
-        foreach (var slot in giftSlots)
-            if (giftQueue.Count > 0) slot.Id = giftQueue.Dequeue();
+        var floor = run.Floor.Nodes.FirstOrDefault(n => n.Nid == run.Floor.Current.Nid)?.F
+            ?? run.Floor.Current.F;
+        var randomGifts = RollGifts(run, floor, giftSlots.Count, keyword, customThemes);
+        // A small custom pool can run dry. Never partially replace a shelf or consume a
+        // refresh when that would leave stale (potentially duplicate) gifts on sale.
+        if (randomGifts.Count != giftSlots.Count) return;
+        for (int i = 0; i < giftSlots.Count; i++) giftSlots[i].Id = randomGifts[i];
 
         // The skill-replacement slots still on sale get a new random sinner too; bought ones keep
         // theirs and "upt" is untouched (md-extreme-run-2 seq284 -> 286: slot 1 rerolls, the sold
@@ -198,7 +208,7 @@ public static class ShopRules
         foreach (var slot in upSlots)
             if (sinnerQueue.Count > 0) slot.Id = sinnerQueue.Dequeue();
 
-        var keywordRefresh = !string.IsNullOrEmpty(keyword) && keyword != "None";
+        var keywordRefresh = MdGiftRolls.HasKeyword(keyword);
         if (keywordRefresh && run.Shop.Fkre > 0)
         {
             run.Shop.Fkre -= 1;

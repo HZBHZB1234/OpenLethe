@@ -134,7 +134,9 @@ public class MdMapGenTests
             Assert.True(picked.Count <= 8);
             foreach (var tfp in picked)
             {
-                Assert.Equal(new List<long> { 9051, 9048, 9001, 9066 }, tfp.upegs);
+                var pool = new OpenLethe.Server.MirrorDungeon.Data.MdThemePool().ThemeDropPool(tfp.tfid, tfp.idx);
+                Assert.Equal(4, tfp.upegs.Distinct().Count());
+                Assert.All(tfp.upegs, id => Assert.Contains(id, pool));
                 Assert.True(tfp.idx == 0 || tfp.idx == 1);
             }
         }

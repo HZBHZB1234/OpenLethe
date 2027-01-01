@@ -67,9 +67,7 @@ public static class MapNodeRules
             foreach (var pid in SharedRules.RandomLivingSinners(run).Take(namedUpgradeSlots))
                 slots.Add(new ShopSlotState { T = "up", Id = pid, S = 1 });
 
-            slots.AddRange(new MdThemePool(customThemes).SelectRandomShopEgos(
-                    SharedRules.ThemePackId(run), (int)SharedRules.ShopGiftCount(run), SharedRules.CurrentFloor(run), null,
-                    SharedRules.OwnedGiftIds(run), StartBuffEffects.ShopHighTierMultiplier(run), run.Idx)
+            slots.AddRange(ShopRules.RollGifts(run, node.F, (int)SharedRules.ShopGiftCount(run), null, customThemes)
                 .Select(id => new ShopSlotState { T = "eg", Id = id, S = 1 }));
 
             // fre/fkre: the visit's free normal / keyword refreshes still available (start buffs).

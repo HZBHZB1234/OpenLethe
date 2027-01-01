@@ -151,17 +151,18 @@ public static class StartRunRules
         {
             slot.Tfid = detectThemeFloorId;
             slot.Egs = themePool.FloorRewardEgos(detectThemeFloorId, 4, floor);
-            slot.Upegs = new List<long> { 9051, 9048, 9001, 9066 };
+            slot.Upegs = themePool.RateUpGifts(detectThemeFloorId, slot.Idx);
         }
         else
         {
+            // Same difficulty tier as the pool it joins (MapGenerator.NextFloorPools).
+            var idx = MapGenerator.IsNormalMode(run) ? 0 : floor / 5 + 1;
             run.ThemePools.Add(new ThemePool
             {
-                // Same difficulty tier as the pool it joins (MapGenerator.NextFloorPools).
-                Idx = MapGenerator.IsNormalMode(run) ? 0 : floor / 5 + 1,
+                Idx = idx,
                 Tfid = detectThemeFloorId,
                 Egs = themePool.FloorRewardEgos(detectThemeFloorId, 4, floor),
-                Upegs = new List<long> { 9051, 9048, 9001, 9066 },
+                Upegs = themePool.RateUpGifts(detectThemeFloorId, idx),
             });
         }
 

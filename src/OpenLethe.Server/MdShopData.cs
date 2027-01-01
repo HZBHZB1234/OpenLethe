@@ -129,6 +129,8 @@ public sealed class MdCommonData
     public long shopRefreshChipForAnyCount = 10;
     public List<long> acquireChipPerFloor = new();
     public double shopKeywordRefreshWeightMultiplier = 12.5;
+    public double appearanceRateUpMultiplier = 3;
+    public List<double> specificEgoGiftForUpegsProbs = [1, .5, .25, .125];
     // Theme packs offered per selection (per difficulty group) and free re-rolls per floor, before
     // the start buffs' ADDITIONAL_FLOOR_THEME_SLOT / ADDITIONAL_FLOOR_THEME_REFRESH.
     public long themePoolNum = 3;
@@ -228,6 +230,8 @@ public static class MdCommonTable
 
     // Weight multiplier an on-keyword gift gets in a keyword refresh.
     public static double KeywordRefreshWeightMultiplier => Current.shopKeywordRefreshWeightMultiplier;
+    public static double AppearanceRateUpMultiplier => Current.appearanceRateUpMultiplier;
+    public static IReadOnlyList<double> SpecificGiftUpChances => Current.specificEgoGiftForUpegsProbs;
 
     // themePoolNum (3) / themePoolRecreateCount (1) of the current season - see StartBuffEffects.
     public static long ThemePoolNum => Current.themePoolNum;

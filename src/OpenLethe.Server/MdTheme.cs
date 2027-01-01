@@ -15,6 +15,8 @@ public sealed class ThemeStatic
     public MapGenOption mapGenOption = new();
     public List<long> egoGiftPool = new();
     public List<long> specificEgoGiftPool = new();
+    public bool excludeSpecificEgoGiftFromUpEgs;
+    public List<double>? specificEgoGiftForUpegsProbs;
     // The pack's floor-clear reward gifts when they are not rolled from its pool - The B.E. (3001)
     // always offers Bongy Plush, Lunar Memory, Faith and Piece of Relationship. Empty for every
     // regular pack (the random draw applies). See MdThemePool.FloorRewardEgos.
